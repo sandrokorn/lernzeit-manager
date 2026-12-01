@@ -1,0 +1,13 @@
+# macOS Systemdateien
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Lokale Umgebungsvariablen & Geheimnisse
+.env
+.env.local
+
+# Editor- & lokale Cache-Dateien
+.vscode/
+.idea/
+*.log
