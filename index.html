@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lernzeit-Manager – Strukturierte Lernplanung im Studium</title>
+
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <!-- Font Awesome 6.5.1 Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+
+  <!-- Eigenes CSS3-Designsystem "Ozean" Light & Dark Mode -->
+  <link rel="stylesheet" href="./assets/styles.css">
+
+  <!-- DOMPurify 3.1.6 (XSS-Schutz – QA-04 ) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
+
+  <!-- Modulare ES6-Anwendungslogik -->
+  <script type="module" src="./src/main.js"></script>
+</head>
+<body>
+  <!-- =================================================================== -->
+  <!-- 1. AUTHENTIFIZIERUNGS-ANSICHT (LOGIN, REGISTRIERUNG & DEMO-ACCOUNTS)-->
+  <!-- =================================================================== -->
+  <div id="auth-view" class="auth-view hidden">
+    <button type="button" id="auth-theme-toggle" class="theme-toggle-btn btn-icon auth-theme-toggle"
+      title="Hell-/Dunkelmodus umschalten" aria-label="Hell-/Dunkelmodus umschalten">
+      <i class="theme-toggle-icon fa-solid fa-moon text-accent" aria-hidden="true"></i>
+    </button>
+
+    <section class="auth-brand" aria-label="Projektübersicht">
+      <div class="auth-brand-bar" aria-hidden="true"></div>
+      <div>
+        <div class="auth-pill">
+          <i class="fa-solid fa-graduation-cap text-accent" aria-hidden="true"></i>
+          <span>IU · ISEF01 Prototyp</span>
+        </div>
+        <h1 class="auth-title">Lernzeit-Manager</h1>
+        <div class="auth-accent-line" aria-hidden="true"></div>
+        <p class="auth-lead">
+          Planen Sie Ihre Studienmodule über sechs Monate, erfassen Sie ungestörte Lernphasen sekundengenau und erkennen Sie Abweichungen frühzeitig.
+        </p>
+
+        <div class="auth-features">
+          <div class="auth-feature">
+            <div class="auth-feature-icon"><i class="fa-solid fa-calendar-check" aria-hidden="true"></i></div>
+            <div>
+              <p class="auth-feature-title">6-Monats- &amp; Monatsplanung</p>
+              <p class="auth-feature-desc">Dynamischer 6-Monats-Horizont mit Machbarkeitsprüfung gegen Ihr Monatsbudget.</p>
+            </div>
+          </div>
+          <div class="auth-feature">
+            <div class="auth-feature-icon is-accent"><i class="fa-solid fa-stopwatch" aria-hidden="true"></i></div>
+            <div>
+              <p class="auth-feature-title">Reload-feste Live-Stoppuhr</p>
+              <p class="auth-feature-desc">Läuft auch bei Tab-Wechsel und Browser-Neuladen verlustfrei weiter.</p>
+            </div>
+          </div>
+          <div class="auth-feature">
+            <div class="auth-feature-icon is-accent"><i class="fa-solid fa-bell" aria-hidden="true"></i></div>
+            <div>
+              <p class="auth-feature-title">Automatische Inaktivitätswarnung</p>
+              <p class="auth-feature-desc">Rechtzeitige Hinweise bei verpassten Lernblöcken oder ungeplanten Lernpausen.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-brand-footer">
+        <span><i class="fa-solid fa-shield-halved text-accent" aria-hidden="true"></i> Supabase Auth (bcrypt &amp; JWT)</span>
+        <span><i class="fa-solid fa-users-between-lines text-accent" aria-hidden="true"></i> PostgreSQL Row-Level Security (EU-Frankfurt)</span>
+      </div>
+    </section>
+
+    <section class="auth-panel" aria-label="Anmeldung und Registrierung">
+      <div class="auth-panel-inner">
+        <div class="card card-lg">
+          <div class="segmented segmented-full" role="tablist" aria-label="Anmeldeart">
+            <button type="button" id="tab-login" class="segmented-btn is-active" role="tab" aria-selected="true">Anmelden</button>
+            <button type="button" id="tab-register" class="segmented-btn" role="tab" aria-selected="false">Neues Konto erstellen</button>
+          </div>
+
+          <form id="login-form" class="form-stack" novalidate>
+            <div>
+              <label for="login-email" class="form-label">E-Mail-Adresse</label>
+              <input type="email" id="login-email" class="form-input" autocomplete="email" required placeholder="name@example.org">
+            </div>
+            <div>
+              <label for="login-password" class="form-label">Passwort</label>
+              <input type="password" id="login-password" class="form-input" autocomplete="current-password" required placeholder="••••••••">
+            </div>
+            <p id="login-error" class="form-error hidden" role="alert"></p>
+            <button type="submit" id="login-submit-btn" class="btn btn-primary btn-full">
+              <i class="fa-solid fa-right-to-bracket text-accent" aria-hidden="true"></i>
+              <span>Anmelden</span>
+            </button>
+          </form>
+
+          <form id="register-form" class="form-stack hidden" novalidate>
+            <div>
+              <label for="reg-name" class="form-label">Vollständiger Name</label>
+              <input type="text" id="reg-name" class="form-input" autocomplete="name" required placeholder="z. B. Lisa Musterfrau">
+            </div>
+            <div>
+              <label for="reg-email" class="form-label">E-Mail-Adresse</label>
+              <input type="email" id="reg-email" class="form-input" autocomplete="email" required placeholder="lisa.muster@example.org">
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label for="reg-password" class="form-label">Passwort (min. 8 Zeichen)</label>
+                <input type="password" id="reg-password" class="form-input" autocomplete="new-password" required placeholder="Mind. 8 Zeichen, Zahl &amp; Buchstabe">
+              </div>
+              <div>
+                <label for="reg-capacity" class="form-label">Monatsbudget (Std.)</label>
+                <input type="number" id="reg-capacity" class="form-input tabular-nums" min="5" max="250" value="40" required>
+              </div>
+            </div>
+            <p id="reg-error" class="form-error hidden" role="alert"></p>
+            <button type="submit" id="reg-submit-btn" class="btn btn-primary btn-full">
+              <i class="fa-solid fa-user-plus text-accent" aria-hidden="true"></i>
+              <span>Eigenen Workspace anlegen</span>
+            </button>
+          </form>
+        </div>
+
+        <div class="card demo-section">
+          <div class="section-header" style="margin-bottom:0.75rem;">
+            <span class="kpi-label text-heading">
+              <i class="fa-solid fa-flask text-accent" aria-hidden="true"></i> Fiktive Demo-Accounts (RFC 2606)
+            </span>
+            <span class="section-subtitle">1-Klick-Demo-Login</span>
+          </div>
+
+          <div class="grid-2-compact">
+            <div class="demo-card demo-card-accent">
+              <div>
+                <div class="section-header">
+                  <strong style="font-size:0.875rem;">Anna Muster</strong>
+                  <span class="badge badge-accent-solid">FA-07 aktiv</span>
+                </div>
+                <p class="form-hint">Berufstätig · 4 Module · 2 Blöcke überfällig</p>
+                <div class="demo-creds">
+                  anna.muster@example.org<br>Passwort: <strong>Test1234!</strong>
+                </div>
+              </div>
+              <button type="button" data-demo-email="anna.muster@example.org" class="demo-login-btn btn btn-accent btn-sm">
+                Als Anna anmelden
+              </button>
+            </div>
+
+            <div class="demo-card demo-card-primary">
+              <div>
+                <div class="section-header">
+                  <strong style="font-size:0.875rem;">Max Beispiel</strong>
+                  <span class="badge badge-primary-solid">Im Plan</span>
+                </div>
+                <p class="form-hint">Vollzeit · 3 Module · Mandanten-Test</p>
+                <div class="demo-creds">
+                  max.beispiel@example.org<br>Passwort: <strong>Test1234!</strong>
+                </div>
+              </div>
+              <button type="button" data-demo-email="max.beispiel@example.org" class="demo-login-btn btn btn-primary btn-sm">
+                Als Max anmelden
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- 2. HAUPTANWENDUNG (APP SHELL)                                       -->
+  <!-- =================================================================== -->
+  <div id="app-shell" class="app-shell hidden">
+    <div id="mobile-sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="Seitenleiste">
+      <div class="sidebar-header">
+        <div class="brand-lockup">
+          <div class="brand-mark">
+            <i class="fa-solid fa-graduation-cap" aria-hidden="true"></i>
+            <span class="brand-mark-dot" aria-hidden="true"></span>
+          </div>
+          <div>
+            <p class="brand-title">Lernzeit-Manager</p>
+            <p id="sidebar-horizon-label" class="brand-subtitle">Planungszeitraum 6 Mon.</p>
+          </div>
+        </div>
+        <button type="button" id="close-mobile-sidebar" class="btn-icon-plain mobile-only" aria-label="Menü schließen">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Hauptnavigation">
+        <button type="button" data-view="dashboard" class="nav-btn">
+          <i class="fa-solid fa-chart-pie" aria-hidden="true"></i>
+          <span>Dashboard</span>
+        </button>
+        <button type="button" data-view="planning6m" class="nav-btn">
+          <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+          <span>6-Monats-Ziele &amp; Plan</span>
+        </button>
+        <button type="button" data-view="monthly" class="nav-btn">
+          <i class="fa-solid fa-calendar-week" aria-hidden="true"></i>
+          <span>Monats-Detailplanung</span>
+          <span id="nav-overdue-badge" class="badge-counter tabular-nums hidden">0</span>
+        </button>
+        <button type="button" data-view="stopwatch" class="nav-btn">
+          <i class="fa-solid fa-stopwatch" aria-hidden="true"></i>
+          <span>Stoppuhr &amp; Zeiten</span>
+          <span id="nav-timer-dot" class="dot dot-sm dot-pulse hidden" style="margin-left:auto;background:var(--accent);"></span>
+        </button>
+        <button type="button" data-view="goals" class="nav-btn">
+          <i class="fa-solid fa-trophy" aria-hidden="true"></i>
+          <span>Lernziele &amp; Erfolge</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button type="button" id="open-settings-btn" class="nav-btn">
+          <i class="fa-solid fa-sliders text-accent" aria-hidden="true"></i>
+          <span>Einstellungen &amp; Schwellwert</span>
+        </button>
+        <div class="storage-badge">
+          <span><i class="fa-solid fa-database text-primary" aria-hidden="true"></i> Supabase Cloud (EU)</span>
+          <span class="text-accent" style="font-weight:700;">RLS aktiv</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-body">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="open-mobile-sidebar" class="btn-icon mobile-only" aria-label="Menü öffnen">
+            <i class="fa-solid fa-bars" aria-hidden="true"></i>
+          </button>
+          <div class="min-w-0">
+            <h2 id="topbar-title" class="topbar-title truncate">Dashboard</h2>
+            <p id="topbar-subtitle" class="topbar-subtitle truncate">Zielerreichung, Soll-Ist-Vergleich und Aktivitätsstatus</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="topbar-mini-timer" class="mini-timer tabular-nums hidden" aria-label="Zur laufenden Stoppuhr wechseln">
+            <span id="topbar-mini-dot" class="dot dot-sm dot-pulse" style="background:var(--accent);"></span>
+            <span id="topbar-mini-time">00:00:00</span>
+            <span id="topbar-mini-mod" class="show-md truncate" style="max-width:120px;font-weight:500;opacity:0.85;"></span>
+          </button>
+
+          <button type="button" id="quick-start-stopwatch" class="btn btn-primary btn-sm">
+            <i class="fa-solid fa-play" style="color:var(--accent-light);" aria-hidden="true"></i>
+            <span class="show-sm">Stoppuhr starten</span>
+          </button>
+
+          <button type="button" id="quick-add-module" class="btn btn-accent-soft btn-sm">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            <span class="show-md">Lernziel</span>
+          </button>
+
+          <button type="button" id="app-theme-toggle" class="theme-toggle-btn btn-icon"
+            title="Hell-/Dunkelmodus umschalten" aria-label="Hell-/Dunkelmodus umschalten">
+            <i class="theme-toggle-icon fa-solid fa-moon text-accent" aria-hidden="true"></i>
+          </button>
+
+          <div class="anchor-rel">
+            <button type="button" id="notif-bell-btn" class="btn-icon" aria-label="Benachrichtigungen öffnen" aria-expanded="false">
+              <i class="fa-regular fa-bell" aria-hidden="true"></i>
+              <span id="notif-badge" class="bell-badge tabular-nums hidden">0</span>
+            </button>
+            <div id="notif-popover" class="popover hidden" role="region" aria-label="Erinnerungen und Hinweise">
+              <div class="section-header" style="padding-bottom:0.75rem;border-bottom:1px solid var(--border-hairline);">
+                <strong class="text-heading" style="font-size:0.875rem;">Erinnerungen &amp; Hinweise</strong>
+              </div>
+              <div id="notif-list" class="item-stack" style="padding:0.75rem 0;max-height:18rem;overflow-y:auto;">
+                <p class="section-subtitle" style="text-align:center;padding:0.75rem 0;">
+                  Die automatische Inaktivitätserkennung (FA-07) wird in PR #5 aktiviert.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="anchor-rel">
+            <button type="button" id="profile-menu-btn" class="profile-trigger" aria-label="Benutzermenü öffnen" aria-expanded="false">
+              <span id="profile-avatar" class="avatar">AM</span>
+              <span id="profile-name-short" class="show-md truncate" style="font-size:0.75rem;font-weight:600;max-width:110px;">Laden …</span>
+              <i class="fa-solid fa-chevron-down text-muted" style="font-size:0.65rem;" aria-hidden="true"></i>
+            </button>
+            <div id="profile-dropdown" class="dropdown-menu hidden" role="menu">
+              <div style="padding:0.6rem 0.75rem;border-bottom:1px solid var(--border-hairline);">
+                <p id="profile-fullname" class="text-heading truncate" style="font-size:0.875rem;font-weight:700;">–</p>
+                <p id="profile-email" class="text-muted truncate" style="font-size:0.75rem;">–</p>
+              </div>
+              <div style="padding-top:0.35rem;display:flex;flex-direction:column;gap:0.15rem;">
+                <button type="button" id="profile-settings-btn" class="dropdown-item" role="menuitem">
+                  <i class="fa-solid fa-sliders text-primary" aria-hidden="true"></i>
+                  <span>Einstellungen &amp; Kapazität</span>
+                </button>
+                <button type="button" id="profile-reset-demo-btn" class="dropdown-item is-accent" role="menuitem">
+                  <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                  <span>Demo-Daten zurücksetzen</span>
+                </button>
+                <button type="button" id="profile-logout-btn" class="dropdown-item is-danger" role="menuitem">
+                  <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i>
+                  <span>Abmelden / Konto wechseln</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" class="main-content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Bestätigungsdialog (Promise-basiert, Ersatz für window.confirm) -->
+  <div id="confirm-modal" class="modal-overlay is-top hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="modal-box is-sm">
+      <div style="display:flex;align-items:flex-start;gap:0.875rem;">
+        <div class="kpi-icon is-accent shrink-0" style="width:2.5rem;height:2.5rem;">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        </div>
+        <div>
+          <h3 id="confirm-title" class="section-title" style="color:var(--text-ink);">Aktion bestätigen</h3>
+          <p id="confirm-message" class="section-subtitle" style="font-size:0.8125rem;margin-top:0.35rem;line-height:1.5;"></p>
+        </div>
+      </div>
+      <div class="modal-footer" style="border-top:none;padding-top:0.25rem;">
+        <button type="button" id="confirm-cancel-btn" class="btn btn-secondary btn-sm">Abbrechen</button>
+        <button type="button" id="confirm-ok-btn" class="btn btn-accent btn-sm">Bestätigen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast-Container (Rückmeldungen statt window.alert) -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
