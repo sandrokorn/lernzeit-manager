@@ -16,9 +16,17 @@ const MONTHS_SHORT = ['Jan.', 'Feb.', 'Mär.', 'Apr.', 'Mai', 'Jun.', 'Jul.', 'A
 const appState = {
   session: null,
   profile: null,
-  summary: { modules: 0, blocks: 0, sessions: 0 },
+  summary: null,
+  summaryError: false,
   currentView: 'dashboard',
 };
+
+/** Setzt alle mandantenspezifischen Zustände beim Abmelden oder Kontowechsel zurück (T02). */
+function resetTenantState() {
+  appState.profile = null;
+  appState.summary = null;
+  appState.summaryError = false;
+}
 
 /** @type {((accepted: boolean) => void)|null} */
 let activeConfirmResolve = null;
@@ -134,10 +142,17 @@ function renderSkeletonView() {
 
   const meta = VIEW_META[appState.currentView] || VIEW_META.dashboard;
   const email = appState.session?.user?.email || '';
-  const name = appState.profile?.full_name || email;
+  const name = appState.profile?.full_name || email || 'Lädt …';
   const capacity = appState.profile?.monthly_capacity_hours ?? 40;
   const threshold = appState.profile?.inactivity_threshold_days ?? 3;
   const isDemo = DEMO_EMAILS.includes(email.toLowerCase());
+
+  const formatCount = (val) => (typeof val === 'number' ? String(val) : '–');
+  const statusBadge = appState.summaryError
+    ? '<span class="badge badge-accent">Abruf eingeschränkt</span>'
+    : appState.summary === null
+      ? '<span class="badge">Lade Daten …</span>'
+      : '<span class="badge badge-primary">Supabase Cloud Live</span>';
 
   SecurityUtils.setSafeHtml(
     container,
@@ -157,7 +172,7 @@ function renderSkeletonView() {
           <span class="kpi-label">Studienmodule (RLS)</span>
           <div class="kpi-icon"><i class="fa-solid fa-book-open" aria-hidden="true"></i></div>
         </div>
-        <p class="kpi-value tabular-nums">${appState.summary.modules}</p>
+        <p class="kpi-value tabular-nums">${formatCount(appState.summary?.modules)}</p>
         <p class="kpi-sub">Monatsbudget: <strong>${capacity} Std.</strong></p>
       </div>
 
@@ -166,7 +181,7 @@ function renderSkeletonView() {
           <span class="kpi-label">Geplante Lernblöcke</span>
           <div class="kpi-icon is-accent"><i class="fa-solid fa-calendar-check" aria-hidden="true"></i></div>
         </div>
-        <p class="kpi-value tabular-nums">${appState.summary.blocks}</p>
+        <p class="kpi-value tabular-nums">${formatCount(appState.summary?.blocks)}</p>
         <p class="kpi-sub">Inaktivitäts-Schwelle: <strong>${threshold} Tage</strong></p>
       </div>
 
@@ -175,8 +190,8 @@ function renderSkeletonView() {
           <span class="kpi-label">Erfasste Zeiteinträge</span>
           <div class="kpi-icon"><i class="fa-solid fa-clock" aria-hidden="true"></i></div>
         </div>
-        <p class="kpi-value tabular-nums">${appState.summary.sessions}</p>
-        <p class="kpi-sub"><span class="badge badge-primary">Supabase Cloud Live</span></p>
+        <p class="kpi-value tabular-nums">${formatCount(appState.summary?.sessions)}</p>
+        <p class="kpi-sub">${statusBadge}</p>
       </div>
     </div>
 
@@ -256,7 +271,9 @@ async function handleDemoReset() {
 /** Blendet die geschützte App-Shell aus und kehrt zur Login-Ansicht zurück. */
 function showAuthScreen() {
   appState.session = null;
-  appState.profile = null;
+  resetTenantState();
+  const mainEl = document.getElementById('main-content');
+  if (mainEl) mainEl.innerHTML = '';
   document.getElementById('app-shell')?.classList.add('hidden');
   document.getElementById('auth-view')?.classList.remove('hidden');
 }
@@ -273,19 +290,33 @@ async function enterApp(session) {
   }
 
   appState.session = session;
+  resetTenantState();
+  updateProfileHeader();
+  navigateTo(appState.currentView || 'dashboard');
+
   document.getElementById('auth-view')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.remove('hidden');
 
-  try {
-    const [profile, summary] = await Promise.all([
-      AuthService.fetchProfile(session.user.id),
-      AuthService.fetchTenantSummary(),
-    ]);
-    appState.profile = profile;
-    appState.summary = summary;
-  } catch (err) {
-    console.error('Fehler beim Laden der Mandantendaten:', err);
-    showToast(err.message || 'Profildaten konnten nicht vollständig geladen werden.', 'warning');
+  const [profileRes, summaryRes] = await Promise.allSettled([
+    AuthService.fetchProfile(session.user.id),
+    AuthService.fetchTenantSummary(),
+  ]);
+
+  if (profileRes.status === 'fulfilled') {
+    appState.profile = profileRes.value;
+  } else {
+    console.error('Fehler beim Laden des Profils:', profileRes.reason);
+    showToast(profileRes.reason?.message || 'Profildaten konnten nicht geladen werden.', 'warning');
+  }
+
+  if (summaryRes.status === 'fulfilled') {
+    appState.summary = summaryRes.value;
+    appState.summaryError = false;
+  } else {
+    console.error('Fehler beim Laden der Mandanten-Zähler:', summaryRes.reason);
+    appState.summary = null;
+    appState.summaryError = true;
+    showToast(summaryRes.reason?.message || 'Datensatz-Zähler konnten nicht geladen werden.', 'error');
   }
 
   updateProfileHeader();

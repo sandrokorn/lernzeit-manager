@@ -232,11 +232,15 @@ textarea:focus-visible {
   position: relative;
 }
 
-.auth-theme-toggle {
+.btn-icon.auth-theme-toggle {
   position: fixed;
   top: 1rem;
   right: 1rem;
   z-index: 30;
+  gap: 0.45rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 .auth-brand {

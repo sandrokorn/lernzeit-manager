@@ -150,6 +150,10 @@ export const AuthService = {
       supabase.from('study_sessions').select('id', { count: 'exact', head: true }),
     ]);
 
+    if (modulesRes.error || blocksRes.error || sessionsRes.error) {
+      throw new Error('Mandanten-Zähler konnten nicht aus Supabase geladen werden.');
+    }
+
     return {
       modules: modulesRes.count ?? 0,
       blocks: blocksRes.count ?? 0,
