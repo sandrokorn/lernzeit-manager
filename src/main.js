@@ -1,89 +1,35 @@
 /**
  * Zentraler Einstiegspunkt (Bootstrap) des Lernzeit-Managers (IU · ISEF01).
- * Steuert den Lebenszyklus der Anwendung: Session-Prüfung, Umschalten zwischen
- * Login und App-Shell, Hauptnavigation, Profilmenü sowie das Walking Skeleton
- * zur Live-Verifikation der Supabase-Anbindung (Iteration 1).
+ * Verdrahtet Session-Verwaltung, Supabase-DataService, Modale, App-Shell
+ * sowie die produktiven Fachansichten für 6-Monats- und Monatsplanung (Iteration 2).
  */
-import { APP_CONFIG, DEMO_EMAILS, VIEW_META } from './config.js';
+import { DEMO_EMAILS, VIEW_META } from './config.js';
 import { AuthService } from './services/authService.js';
+import { DataService } from './services/dataService.js';
+import { DateUtils } from './utils/dateUtils.js';
 import { SecurityUtils, showToast } from './utils/security.js';
 import { ThemeManager } from './utils/themeManager.js';
+import { Modals } from './components/modals.js';
 import { AuthView } from './views/authView.js';
+import { renderSixMonthPlanningView } from './views/planning6mView.js';
+import { renderMonthlyPlanningView } from './views/monthlyView.js';
 
-const MONTHS_SHORT = ['Jan.', 'Feb.', 'Mär.', 'Apr.', 'Mai', 'Jun.', 'Jul.', 'Aug.', 'Sep.', 'Okt.', 'Nov.', 'Dez.'];
-
-/** Zentraler Laufzeitzustand der Shell (wird ab PR #3 um die Fachdaten erweitert). */
+/** Zentraler Laufzeitzustand der Anwendung. */
 const appState = {
   session: null,
-  profile: null,
-  summary: null,
-  summaryError: false,
-  currentView: 'dashboard',
+  userData: null,
+  currentView: 'planning6m',
+  monthlyState: {
+    selectedMonth: DateUtils.getCurrentMonthKey(),
+    layout: 'weeks',
+    moduleFilter: 'all',
+    statusFilter: 'all',
+  },
 };
 
-/** Setzt alle mandantenspezifischen Zustände beim Abmelden oder Kontowechsel zurück (T02). */
-function resetTenantState() {
-  appState.profile = null;
-  appState.summary = null;
-  appState.summaryError = false;
-}
-
-/** @type {((accepted: boolean) => void)|null} */
-let activeConfirmResolve = null;
-
 /* =================================================================== */
-/* 1. HILFSFUNKTIONEN (CONFIRM-DIALOG & PLANUNGSHORIZONT)              */
+/* 1. SHELL-HILFSFUNKTIONEN (SIDEBAR, PROFILKOPF & BADGES)             */
 /* =================================================================== */
-
-/**
- * Öffnet den barrierefreien Bestätigungsdialog als Ersatz für window.confirm().
- * @param {string} title
- * @param {string} message
- * @param {string} [confirmLabel='Bestätigen']
- * @returns {Promise<boolean>}
- */
-function openConfirm(title, message, confirmLabel = 'Bestätigen') {
-  const modal = document.getElementById('confirm-modal');
-  document.getElementById('confirm-title').textContent = title;
-  document.getElementById('confirm-message').textContent = message;
-  document.getElementById('confirm-ok-btn').textContent = confirmLabel;
-  modal?.classList.remove('hidden');
-  return new Promise((resolve) => {
-    activeConfirmResolve = resolve;
-  });
-}
-
-/**
- * Schließt den Bestätigungsdialog und löst das zugehörige Promise auf.
- * @param {boolean} accepted
- */
-function settleConfirm(accepted) {
-  document.getElementById('confirm-modal')?.classList.add('hidden');
-  const resolver = activeConfirmResolve;
-  activeConfirmResolve = null;
-  if (resolver) resolver(accepted);
-}
-
-/**
- * Formatiert den 6-Monats-Planungshorizont eindeutig mit vierstelliger Jahreszahl
- * (z. B. 'Dez. 2026 – Mai 2027') für die Sidebar-Anzeige.
- * @param {string|null|undefined} startMonthKey - Startmonat im Format 'JJJJ-MM'.
- * @returns {string}
- */
-function formatHorizonLabel(startMonthKey) {
-  const now = new Date();
-  let year = now.getFullYear();
-  let monthIdx = now.getMonth();
-
-  if (typeof startMonthKey === 'string' && /^\d{4}-\d{2}$/.test(startMonthKey)) {
-    const [y, m] = startMonthKey.split('-').map(Number);
-    year = y;
-    monthIdx = m - 1;
-  }
-
-  const endDate = new Date(Date.UTC(year, monthIdx + 5, 1));
-  return `${MONTHS_SHORT[monthIdx]} ${year} – ${MONTHS_SHORT[endDate.getUTCMonth()]} ${endDate.getUTCFullYear()}`;
-}
 
 /** Schließt die ausklappbare Navigation auf schmalen Bildschirmen. */
 function closeMobileSidebar() {
@@ -91,18 +37,87 @@ function closeMobileSidebar() {
   document.getElementById('mobile-sidebar-backdrop')?.classList.add('hidden');
 }
 
-/* =================================================================== */
-/* 2. DARSTELLUNG VON PROFILKOPF & WALKING SKELETON                    */
-/* =================================================================== */
+/**
+ * Leert mandantenspezifische Zustände, Filter und DOM-Inhalte beim Abmelden
+ * oder Kontowechsel, damit keine Altdaten stehen bleiben (PR-#2-Fix T02).
+ */
+function resetTenantState() {
+  appState.userData = null;
+  appState.monthlyState.moduleFilter = 'all';
+  appState.monthlyState.statusFilter = 'all';
+
+  const mainEl = document.getElementById('main-content');
+  if (mainEl) mainEl.innerHTML = '';
+
+  const navBadge = document.getElementById('nav-overdue-badge');
+  if (navBadge) {
+    navBadge.textContent = '0';
+    navBadge.classList.add('hidden');
+  }
+}
+
+/** Zeigt während des Mandanten-Abrufs einen neutralen Ladezustand an. */
+function renderLoadingState() {
+  const container = document.getElementById('main-content');
+  if (!container) return;
+
+  SecurityUtils.setSafeHtml(
+    container,
+    `
+    <div class="card card-lg">
+      <div class="section-header">
+        <div>
+          <span class="badge badge-primary">Supabase Cloud</span>
+          <h3 class="section-title" style="margin-top:0.5rem;">Mandantendaten werden geladen …</h3>
+          <p class="section-subtitle" style="margin-top:0.25rem;">
+            Module, Planungsmatrix und Lernblöcke werden sicher abgerufen.
+          </p>
+        </div>
+      </div>
+    </div>
+    `
+  );
+}
+
+/** Zeigt bei fehlgeschlagenem Datenabruf einen klaren Fehlerhinweis inkl. Neustart-Button (T01). */
+function renderLoadErrorState(message) {
+  const container = document.getElementById('main-content');
+  if (!container) return;
+
+  SecurityUtils.setSafeHtml(
+    container,
+    `
+    <div class="card card-lg">
+      <div class="section-header">
+        <div>
+          <span class="badge badge-accent">Datenabruf fehlgeschlagen</span>
+          <h3 class="section-title" style="margin-top:0.5rem;">Mandantendaten konnten nicht geladen werden</h3>
+          <p class="section-subtitle" style="margin-top:0.25rem;">
+            ${SecurityUtils.escapeHtml(message)}
+          </p>
+        </div>
+        <button type="button" id="retry-load-btn" class="btn btn-primary btn-sm">
+          <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+          <span>Erneut versuchen</span>
+        </button>
+      </div>
+    </div>
+    `
+  );
+
+  document.getElementById('retry-load-btn')?.addEventListener('click', () => {
+    if (appState.session) enterApp(appState.session);
+  });
+}
 
 /**
- * Aktualisiert Benutzer-Initialen, Name, E-Mail, Planungszeitraum und
- * Sichtbarkeit des Demo-Reset-Buttons im Profilmenü.
+ * Aktualisiert Benutzer-Initialen, Name, E-Mail, den vierstelligen
+ * 6-Monats-Planungszeitraum und die Sichtbarkeit des Demo-Resets.
  */
 function updateProfileHeader() {
   const email = appState.session?.user?.email || '';
   const name =
-    appState.profile?.full_name ||
+    appState.userData?.fullName ||
     appState.session?.user?.user_metadata?.full_name ||
     email.split('@')[0] ||
     'Studierende:r';
@@ -110,7 +125,7 @@ function updateProfileHeader() {
   const initials = name
     .split(/\s+/)
     .filter(Boolean)
-    .map((p) => p[0])
+    .map((part) => part[0])
     .join('')
     .slice(0, 2)
     .toUpperCase();
@@ -122,10 +137,11 @@ function updateProfileHeader() {
 
   const horizonEl = document.getElementById('sidebar-horizon-label');
   if (horizonEl) {
-    horizonEl.textContent = formatHorizonLabel(appState.profile?.planning_start_month);
+    horizonEl.textContent = DateUtils.formatHorizonRange(
+      appState.userData?.settings?.planningStartMonth
+    );
   }
 
-  // Demo-Reset nur für die beiden vorkonfigurierten RFC-2606-Konten anbieten
   const resetBtn = document.getElementById('profile-reset-demo-btn');
   if (resetBtn) {
     resetBtn.classList.toggle('hidden', !DEMO_EMAILS.includes(email.toLowerCase()));
@@ -133,26 +149,48 @@ function updateProfileHeader() {
 }
 
 /**
- * Rendert die aktuelle Übergangsansicht (Walking Skeleton) inkl. live aus
- * PostgreSQL geladenen Datensatz-Zählern zur Prüfung von Auth & RLS.
+ * Aktualisiert den Zähler überfälliger Lernblöcke in der linken Navigation.
+ */
+function updateOverdueBadge() {
+  const navBadge = document.getElementById('nav-overdue-badge');
+  if (!navBadge) return;
+
+  if (!appState.userData) {
+    navBadge.textContent = '0';
+    navBadge.classList.add('hidden');
+    return;
+  }
+
+  const today = DateUtils.getTodayISO();
+  const overdueCount = (appState.userData.planItems || []).filter(
+    (item) => item.status !== 'done' && DateUtils.isValidISO(item.date) && item.date < today
+  ).length;
+
+  if (overdueCount > 0) {
+    navBadge.textContent = String(overdueCount);
+    navBadge.classList.remove('hidden');
+  } else {
+    navBadge.classList.add('hidden');
+  }
+}
+
+/* =================================================================== */
+/* 2. ANSICHTSSTEUERUNG & ÜBERGANGSANSICHT FÜR PR #4 / PR #5           */
+/* =================================================================== */
+
+/**
+ * Rendert die Übergangsansicht für noch geplante Module (Stoppuhr, Lernziele,
+ * Dashboard) inkl. aktueller Live-Zähler aus dem geladenen Mandanten-Datensatz.
  */
 function renderSkeletonView() {
   const container = document.getElementById('main-content');
-  if (!container) return;
+  if (!container || !appState.userData) return;
 
   const meta = VIEW_META[appState.currentView] || VIEW_META.dashboard;
   const email = appState.session?.user?.email || '';
-  const name = appState.profile?.full_name || email || 'Lädt …';
-  const capacity = appState.profile?.monthly_capacity_hours ?? 40;
-  const threshold = appState.profile?.inactivity_threshold_days ?? 3;
+  const name = appState.userData.fullName || email;
+  const { settings, modules, planItems, studyLogs } = appState.userData;
   const isDemo = DEMO_EMAILS.includes(email.toLowerCase());
-
-  const formatCount = (val) => (typeof val === 'number' ? String(val) : '–');
-  const statusBadge = appState.summaryError
-    ? '<span class="badge badge-accent">Abruf eingeschränkt</span>'
-    : appState.summary === null
-      ? '<span class="badge">Lade Daten …</span>'
-      : '<span class="badge badge-primary">Supabase Cloud Live</span>';
 
   SecurityUtils.setSafeHtml(
     container,
@@ -172,8 +210,8 @@ function renderSkeletonView() {
           <span class="kpi-label">Studienmodule (RLS)</span>
           <div class="kpi-icon"><i class="fa-solid fa-book-open" aria-hidden="true"></i></div>
         </div>
-        <p class="kpi-value tabular-nums">${formatCount(appState.summary?.modules)}</p>
-        <p class="kpi-sub">Monatsbudget: <strong>${capacity} Std.</strong></p>
+        <p class="kpi-value tabular-nums">${modules.length}</p>
+        <p class="kpi-sub">Monatsbudget: <strong>${settings.monthlyCapacityHours} Std.</strong></p>
       </div>
 
       <div class="kpi-card">
@@ -181,8 +219,8 @@ function renderSkeletonView() {
           <span class="kpi-label">Geplante Lernblöcke</span>
           <div class="kpi-icon is-accent"><i class="fa-solid fa-calendar-check" aria-hidden="true"></i></div>
         </div>
-        <p class="kpi-value tabular-nums">${formatCount(appState.summary?.blocks)}</p>
-        <p class="kpi-sub">Inaktivitäts-Schwelle: <strong>${threshold} Tage</strong></p>
+        <p class="kpi-value tabular-nums">${planItems.length}</p>
+        <p class="kpi-sub">Inaktivitäts-Schwelle: <strong>${settings.inactivityThresholdDays} Tage</strong></p>
       </div>
 
       <div class="kpi-card">
@@ -190,37 +228,76 @@ function renderSkeletonView() {
           <span class="kpi-label">Erfasste Zeiteinträge</span>
           <div class="kpi-icon"><i class="fa-solid fa-clock" aria-hidden="true"></i></div>
         </div>
-        <p class="kpi-value tabular-nums">${formatCount(appState.summary?.sessions)}</p>
-        <p class="kpi-sub">${statusBadge}</p>
+        <p class="kpi-value tabular-nums">${studyLogs.length}</p>
+        <p class="kpi-sub"><span class="badge badge-primary">Supabase Cloud Live</span></p>
       </div>
     </div>
 
     <div class="card card-lg">
       <div class="section-header">
         <div>
-          <span class="badge badge-accent">Iteration 1 · Cloud-Durchstich aktiv (v${SecurityUtils.escapeHtml(APP_CONFIG.APP_VERSION)})</span>
+          <span class="badge badge-accent">Iteration 2 aktiv · FA-01 bis FA-03 produktiv</span>
           <h3 class="section-title" style="margin-top:0.5rem;">
-            Ansicht „${SecurityUtils.escapeHtml(meta.title)}“ vorbereitet
+            Ansicht „${SecurityUtils.escapeHtml(meta.title)}“ folgt in ${SecurityUtils.escapeHtml(meta.prHint)}
           </h3>
           <p class="section-subtitle" style="margin-top:0.25rem;">
-            Supabase-Authentifizierung (JWT), Row-Level Security und das CSS3-Designsystem „Ozean“ sind produktiv aktiv.
-            Die vollständige Fachansicht wird planmäßig in <strong>${SecurityUtils.escapeHtml(meta.prHint)}</strong> eingehängt.
+            Die 6-Monats-Planung und Monats-Detailplanung arbeiten bereits live gegen Supabase PostgreSQL.
           </p>
         </div>
-        ${
-          isDemo
-            ? `<button type="button" id="skeleton-reset-btn" class="btn btn-secondary btn-sm">
-                 <i class="fa-solid fa-rotate-left text-accent" aria-hidden="true"></i>
-                 <span>Demo-Daten zurücksetzen</span>
-               </button>`
-            : ''
-        }
+        <div class="filter-group">
+          <button type="button" id="skeleton-to-6m-btn" class="btn btn-primary btn-sm">
+            Zur 6-Monats-Planung
+          </button>
+          <button type="button" id="skeleton-to-monthly-btn" class="btn btn-secondary btn-sm">
+            Zur Monatsplanung
+          </button>
+          ${
+            isDemo
+              ? `<button type="button" id="skeleton-reset-btn" class="btn btn-secondary btn-sm">
+                   <i class="fa-solid fa-rotate-left text-accent" aria-hidden="true"></i>
+                   <span>Demo-Reset</span>
+                 </button>`
+              : ''
+          }
+        </div>
       </div>
     </div>
-    `
+  `
   );
 
+  document.getElementById('skeleton-to-6m-btn')?.addEventListener('click', () => navigateTo('planning6m'));
+  document.getElementById('skeleton-to-monthly-btn')?.addEventListener('click', () => navigateTo('monthly'));
   document.getElementById('skeleton-reset-btn')?.addEventListener('click', handleDemoReset);
+}
+
+/** Rendert die aktuell ausgewählte Hauptansicht in #main-content. */
+function renderCurrentView() {
+  const container = document.getElementById('main-content');
+  if (!container || !appState.userData) return;
+
+  const actions = {
+    rerender: () => renderCurrentView(),
+    onDataChanged: () => {
+      updateProfileHeader();
+      updateOverdueBadge();
+      renderCurrentView();
+    },
+    onStartTimerForPlan: (item) => {
+      navigateTo('stopwatch');
+      showToast(
+        `Live-Stoppuhr für „${item.title}“ wird mit PR #4 freigeschaltet.`,
+        'info'
+      );
+    },
+  };
+
+  if (appState.currentView === 'planning6m') {
+    renderSixMonthPlanningView(container, appState, actions);
+  } else if (appState.currentView === 'monthly') {
+    renderMonthlyPlanningView(container, appState, actions);
+  } else {
+    renderSkeletonView();
+  }
 }
 
 /**
@@ -239,15 +316,18 @@ function navigateTo(view) {
     btn.classList.toggle('is-active', btn.dataset.view === view);
   });
 
-  renderSkeletonView();
+  renderCurrentView();
 }
 
 /**
- * Führt nach Bestätigung den tagesaktuellen Demo-Reset über die Supabase-RPC aus
- * und aktualisiert anschließend die angezeigten Mandanten-Zähler.
+ * Setzt die Daten des angemeldeten Demo-Accounts über die geschützte Datenbank-RPC
+ * tagesaktuell zurück und lädt anschließend alle Tabellen neu.
  */
 async function handleDemoReset() {
-  const ok = await openConfirm(
+  const userId = appState.session?.user?.id;
+  if (!userId) return;
+
+  const ok = await Modals.confirm(
     'Demo-Daten zurücksetzen?',
     'Alle Daten dieses Demo-Accounts werden tagesaktuell auf den Ausgangszustand zurückgesetzt.',
     'Zurücksetzen'
@@ -256,11 +336,13 @@ async function handleDemoReset() {
 
   try {
     const res = await AuthService.resetMyDemoData();
-    appState.summary = await AuthService.fetchTenantSummary();
-    renderSkeletonView();
+    appState.userData = await DataService.getUserData(userId);
+    updateProfileHeader();
+    updateOverdueBadge();
+    renderCurrentView();
     showToast(res?.message || 'Demo-Daten wurden wiederhergestellt.', 'success');
   } catch (err) {
-    showToast(err.message, 'error');
+    showToast(err.message || 'Demo-Reset fehlgeschlagen.', 'error');
   }
 }
 
@@ -272,15 +354,13 @@ async function handleDemoReset() {
 function showAuthScreen() {
   appState.session = null;
   resetTenantState();
-  const mainEl = document.getElementById('main-content');
-  if (mainEl) mainEl.innerHTML = '';
   document.getElementById('app-shell')?.classList.add('hidden');
   document.getElementById('auth-view')?.classList.remove('hidden');
 }
 
 /**
- * Lädt nach erfolgreichem Login die isolierten Profildaten und Mandanten-Zähler
- * des angemeldeten Nutzers und öffnet die App-Shell.
+ * Lädt nach erfolgreichem Login den vollständigen Mandanten-Datenbestand aus
+ * Supabase und öffnet die Anwendung.
  * @param {object|null} session - Aktive Supabase-Session.
  */
 async function enterApp(session) {
@@ -292,40 +372,34 @@ async function enterApp(session) {
   appState.session = session;
   resetTenantState();
   updateProfileHeader();
-  navigateTo(appState.currentView || 'dashboard');
 
   document.getElementById('auth-view')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.remove('hidden');
+  renderLoadingState();
 
-  const [profileRes, summaryRes] = await Promise.allSettled([
-    AuthService.fetchProfile(session.user.id),
-    AuthService.fetchTenantSummary(),
-  ]);
-
-  if (profileRes.status === 'fulfilled') {
-    appState.profile = profileRes.value;
-  } else {
-    console.error('Fehler beim Laden des Profils:', profileRes.reason);
-    showToast(profileRes.reason?.message || 'Profildaten konnten nicht geladen werden.', 'warning');
-  }
-
-  if (summaryRes.status === 'fulfilled') {
-    appState.summary = summaryRes.value;
-    appState.summaryError = false;
-  } else {
-    console.error('Fehler beim Laden der Mandanten-Zähler:', summaryRes.reason);
-    appState.summary = null;
-    appState.summaryError = true;
-    showToast(summaryRes.reason?.message || 'Datensatz-Zähler konnten nicht geladen werden.', 'error');
+  try {
+    appState.userData = await DataService.getUserData(session.user.id);
+    const months = DateUtils.generatePlanningMonths(appState.userData.settings.planningStartMonth);
+    const todayMonth = DateUtils.getCurrentMonthKey();
+    appState.monthlyState.selectedMonth = months.some((m) => m.key === todayMonth)
+      ? todayMonth
+      : months[0].key;
+  } catch (err) {
+    console.error('Fehler beim Laden der Mandantendaten:', err);
+    const msg = err.message || 'Mandantendaten konnten nicht geladen werden.';
+    showToast(msg, 'error');
+    renderLoadErrorState(msg);
+    return;
   }
 
   updateProfileHeader();
-  navigateTo(appState.currentView || 'dashboard');
+  updateOverdueBadge();
+  navigateTo(appState.currentView || 'planning6m');
 }
 
 /**
- * Registriert einmalig alle Klick- und Tastatur-Events der App-Shell
- * (Navigation, Theme-Switch, Popover, Profil-Dropdown, Logout und Confirm-Modal).
+ * Bindet alle statischen Klick-Events der App-Shell (Navigation, Theme-Switch,
+ * Schnellzugriffe, Popover, Profilmenü und Abmeldung).
  */
 function bindShellEvents() {
   document.querySelectorAll('.theme-toggle-btn').forEach((btn) => {
@@ -344,21 +418,23 @@ function bindShellEvents() {
   document.getElementById('close-mobile-sidebar')?.addEventListener('click', closeMobileSidebar);
   document.getElementById('mobile-sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
 
-  // Schnellzugriffe in der Topbar (vollständige Dialoge folgen in PR #3 und PR #4)
-  document.getElementById('quick-start-stopwatch')?.addEventListener('click', () => navigateTo('stopwatch'));
+  // Schnellzugriffe in der Topbar (QA-02)
+  document.getElementById('quick-start-stopwatch')?.addEventListener('click', () => {
+    navigateTo('stopwatch');
+    showToast('Die Live-Stoppuhr (FA-04) wird in PR #4 aktiviert.', 'info');
+  });
   document.getElementById('quick-add-module')?.addEventListener('click', () => {
-    navigateTo('planning6m');
-    showToast('Die Modul-Anlage (FA-01) folgt im nächsten Schritt in PR #3.', 'info');
+    Modals.openModuleModal();
   });
 
-  const openSettingsHint = () => {
+  // Einstellungen über Sidebar oder Profilmenü öffnen
+  document.getElementById('open-settings-btn')?.addEventListener('click', () => {
     closeMobileSidebar();
-    showToast('Die Kapazitäts- & Schwellwert-Einstellungen folgen in PR #3.', 'info');
-  };
-  document.getElementById('open-settings-btn')?.addEventListener('click', openSettingsHint);
+    Modals.openSettingsModal();
+  });
   document.getElementById('profile-settings-btn')?.addEventListener('click', () => {
     document.getElementById('profile-dropdown')?.classList.add('hidden');
-    openSettingsHint();
+    Modals.openSettingsModal();
   });
 
   // Glocken-Popover und Profil-Dropdown gegenseitig schließen
@@ -383,7 +459,6 @@ function bindShellEvents() {
     profBtn.setAttribute('aria-expanded', String(open));
   });
 
-  // Klick außerhalb schließt geöffnete Menüs
   document.addEventListener('click', (e) => {
     if (notifPop && !notifPop.contains(e.target)) {
       notifPop.classList.add('hidden');
@@ -410,16 +485,6 @@ function bindShellEvents() {
       showToast(err.message, 'error');
     }
   });
-
-  // Confirm-Modal über Buttons, Hintergrundklick oder ESC bedienbar halten
-  document.getElementById('confirm-ok-btn')?.addEventListener('click', () => settleConfirm(true));
-  document.getElementById('confirm-cancel-btn')?.addEventListener('click', () => settleConfirm(false));
-  document.getElementById('confirm-modal')?.addEventListener('click', (e) => {
-    if (e.target === e.currentTarget) settleConfirm(false);
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && activeConfirmResolve) settleConfirm(false);
-  });
 }
 
 /* =================================================================== */
@@ -427,11 +492,30 @@ function bindShellEvents() {
 /* =================================================================== */
 
 /**
- * Initialisiert Theme, Shell, AuthView und prüft beim Laden auf eine
+ * Initialisiert Theme, Modale, Shell, AuthView und prüft beim Laden auf eine
  * bestehende Supabase-Session.
  */
 async function bootstrap() {
   ThemeManager.init();
+
+  Modals.init({
+    getUserId: () => appState.session?.user?.id || null,
+    getUserData: () => appState.userData,
+    setUserData: (data) => {
+      appState.userData = data;
+    },
+    onPlanItemSaved: (dateISO) => {
+      if (DateUtils.isValidISO(dateISO)) {
+        appState.monthlyState.selectedMonth = dateISO.slice(0, 7);
+      }
+    },
+    onDataMutated: () => {
+      updateProfileHeader();
+      updateOverdueBadge();
+      renderCurrentView();
+    },
+  });
+
   bindShellEvents();
   AuthView.init(enterApp);
 
@@ -448,7 +532,6 @@ async function bootstrap() {
       showAuthScreen();
     }
 
-    // Session-Änderungen (z. B. Logout in anderem Tab) synchron halten
     AuthService.onAuthStateChange((event, nextSession) => {
       if (event === 'SIGNED_OUT') {
         showAuthScreen();
