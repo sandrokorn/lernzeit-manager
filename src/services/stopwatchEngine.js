@@ -1,0 +1,247 @@
+/**
+ * Reload- und Re-Login-feste Live-Stoppuhr (FA-04 & QA-03).
+ * Berechnet die verstrichene Zeit über einen Zeitstempel (Date.now()) und
+ * synchronisiert Start, Pause, Notizen und Reset mit public.active_timers
+ * in Supabase, sodass die Messung auch nach Browser-Reload oder Neuanmeldung weiterläuft.
+ */
+import { DataService } from './dataService.js';
+
+/**
+ * Erzeugt einen sauberen Ausgangszustand für die Stoppuhr.
+ * @returns {{
+ *   isRunning: boolean,
+ *   startTime: number|null,
+ *   accumulatedMs: number,
+ *   moduleId: string,
+ *   planItemId: string,
+ *   note: string,
+ * }}
+ */
+function createDefaultState() {
+  return {
+    isRunning: false,
+    startTime: null,
+    accumulatedMs: 0,
+    moduleId: '',
+    planItemId: '',
+    note: '',
+  };
+}
+
+export const StopwatchEngine = {
+  /** @type {string|null} */
+  userId: null,
+
+  /** @type {ReturnType<typeof createDefaultState>} */
+  state: createDefaultState(),
+
+  /** @type {number|null} */
+  intervalId: null,
+
+  /** @type {number|null} */
+  persistTimeoutId: null,
+
+  /** @type {Set<(state: object, elapsedMs: number) => void>} */
+  listeners: new Set(),
+
+  /**
+   * Lädt beim Login oder nach einem Demo-Reset einen ggf. aktiven Timer aus Supabase.
+   * @param {string} userId
+   * @returns {Promise<void>}
+   */
+  async load(userId) {
+    this.userId = userId;
+    this.stopTick();
+    this._clearPendingPersist();
+
+    try {
+      const saved = await DataService.getActiveTimer(userId);
+      this.state = saved ? { ...createDefaultState(), ...saved } : createDefaultState();
+    } catch (err) {
+      console.warn('Aktiver Timer konnte nicht geladen werden – Start mit leerem Zustand:', err);
+      this.state = createDefaultState();
+    }
+
+    if (this.state.isRunning && this.state.startTime) {
+      this.startTick();
+    }
+    this.notify();
+  },
+
+  /** Stoppt das UI-Intervall beim Abmelden, ohne den serverseitigen Timer zu löschen. */
+  detach() {
+    this.stopTick();
+    this._clearPendingPersist();
+    this.userId = null;
+    this.state = createDefaultState();
+    this.notify();
+  },
+
+  /**
+   * Berechnet die insgesamt verstrichene Lernzeit in Millisekunden (max. 24 Std.).
+   * @returns {number}
+   */
+  getElapsedMs() {
+    let total = this.state.accumulatedMs;
+    if (this.state.isRunning && this.state.startTime) {
+      total += Math.max(0, Date.now() - this.state.startTime);
+    }
+    return Math.min(86400000, total);
+  },
+
+  /**
+   * Prüft, ob aktuell eine Messung läuft oder pausiert wurde.
+   * @returns {boolean}
+   */
+  hasActiveSession() {
+    return this.state.isRunning || this.state.accumulatedMs > 0;
+  },
+
+  /**
+   * Aktualisiert Modul-, Zwischenziel-Zuordnung oder Fokus-Notiz.
+   * Bei laufender oder pausierter Sitzung wird die Änderung direkt (bzw. debounced) gesichert.
+   * @param {{ moduleId?: string, planItemId?: string, note?: string }} meta
+   * @param {{ debounce?: boolean }} [options]
+   */
+  setMeta({ moduleId, planItemId, note }, options = {}) {
+    if (moduleId !== undefined) this.state.moduleId = moduleId;
+    if (planItemId !== undefined) this.state.planItemId = planItemId;
+    if (note !== undefined) this.state.note = String(note).slice(0, 200);
+
+    if (this.hasActiveSession()) {
+      if (options.debounce) {
+        this._schedulePersist();
+      } else {
+        this.persist();
+      }
+    }
+    this.notify();
+  },
+
+  /**
+   * Startet die Stoppuhr oder setzt eine pausierte Messung fort.
+   * @param {string|null} [moduleId=null]
+   * @param {string|null} [planItemId=null]
+   */
+  start(moduleId = null, planItemId = null) {
+    if (moduleId !== null) this.state.moduleId = moduleId;
+    if (planItemId !== null) this.state.planItemId = planItemId;
+
+    if (!this.state.isRunning) {
+      this.state.startTime = Date.now();
+      this.state.isRunning = true;
+      this.startTick();
+      this.notify();
+      this.persist();
+    }
+  },
+
+  /** Pausiert die laufende Messung verlustfrei und sichert den Zwischenstand in Supabase. */
+  pause() {
+    if (!this.state.isRunning) return;
+    this.state.accumulatedMs = this.getElapsedMs();
+    this.state.startTime = null;
+    this.state.isRunning = false;
+    this.stopTick();
+    this.notify();
+    this.persist();
+  },
+
+  /**
+   * Verwirft die aktuelle Messung, setzt die Anzeige auf 00:00:00 zurück und
+   * entfernt den Eintrag aus public.active_timers.
+   * @returns {Promise<void>}
+   */
+  async discard() {
+    this.stopTick();
+    this._clearPendingPersist();
+    const uid = this.userId;
+    this.state = createDefaultState();
+    this.notify();
+
+    if (uid) {
+      try {
+        await DataService.clearActiveTimer(uid);
+      } catch (err) {
+        console.warn('Aktiver Timer konnte serverseitig nicht entfernt werden:', err);
+      }
+    }
+  },
+
+  /**
+   * Prüft nach dem Löschen von Modulen, ob das aktuell im Timer gewählte Modul noch existiert,
+   * und setzt den Timer andernfalls sauber zurück.
+   * @param {Array<{ id: string }>} currentModules
+   * @returns {boolean} true, falls eine aktive Messung wegen eines gelöschten Moduls beendet wurde.
+   */
+  syncWithModules(currentModules) {
+    if (!this.state.moduleId) return false;
+    const stillExists = (currentModules || []).some((m) => m.id === this.state.moduleId);
+    if (!stillExists) {
+      const wasActive = this.hasActiveSession();
+      this.discard();
+      return wasActive;
+    }
+    return false;
+  },
+
+  /**
+   * Schreibt den aktuellen Timer-Zustand asynchron in Supabase (public.active_timers).
+   * @returns {Promise<void>}
+   */
+  async persist() {
+    this._clearPendingPersist();
+    if (!this.userId) return;
+    try {
+      await DataService.saveActiveTimer(this.userId, this.state);
+    } catch (err) {
+      console.warn('Stoppuhr-Zustand konnte nicht in Supabase gespeichert werden:', err);
+    }
+  },
+
+  /** @private Verzögert das Speichern beim Tippen der Fokus-Notiz um 500 ms. */
+  _schedulePersist() {
+    this._clearPendingPersist();
+    this.persistTimeoutId = window.setTimeout(() => {
+      this.persist();
+    }, 500);
+  },
+
+  /** @private */
+  _clearPendingPersist() {
+    if (this.persistTimeoutId !== null) {
+      window.clearTimeout(this.persistTimeoutId);
+      this.persistTimeoutId = null;
+    }
+  },
+
+  /** Startet den 250-ms-UI-Takt für eine flüssige Sekundenanzeige. */
+  startTick() {
+    this.stopTick();
+    this.intervalId = window.setInterval(() => this.notify(), 250);
+  },
+
+  /** Stoppt das UI-Taktintervall. */
+  stopTick() {
+    if (this.intervalId !== null) {
+      window.clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+  },
+
+  /**
+   * Abonniert laufende Status- und Zeit-Updates (z. B. Topbar-Mini-Timer & View 4).
+   * @param {(state: object, elapsedMs: number) => void} fn
+   * @returns {() => void} Funktion zum Abmelden des Listeners.
+   */
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  },
+
+  /** Informiert alle registrierten UI-Komponenten über den aktuellen Timer-Stand. */
+  notify() {
+    const elapsedMs = this.getElapsedMs();
+    this.listeners.forEach((fn) => fn(this.state, elapsedMs));
+  },
+};
