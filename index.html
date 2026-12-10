@@ -16,7 +16,6 @@
   <!-- Eigenes CSS3-Designsystem "Ozean" Light & Dark Mode -->
   <link rel="stylesheet" href="./assets/styles.css">
 
-  <!-- DOMPurify 3.1.6 (XSS-Schutz – QA-04 ) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
 
   <!-- Modulare ES6-Anwendungslogik -->
@@ -319,7 +318,165 @@
     </div>
   </div>
 
-  <!-- Bestätigungsdialog (Promise-basiert, Ersatz für window.confirm) -->
+  <!-- =================================================================== -->
+  <!-- 3. MODALE DIALOGE (ARIA-KONFORM, ESC- & BACKDROP-SCHLIESSBAR)       -->
+  <!-- =================================================================== -->
+
+  <!-- Modal 1: Modul / 6-Monats-Lernziel (FA-01) -->
+  <div id="module-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="module-modal-title" data-modal-backdrop="module-modal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="module-modal-title" class="modal-title">Neues 6-Monats-Lernziel anlegen</h3>
+        <button type="button" class="close-modal btn-icon-plain" data-close="module-modal" aria-label="Dialog schließen">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="module-form" class="form-stack" novalidate>
+        <input type="hidden" id="mod-id">
+        <div class="form-grid-3">
+          <div class="span-2">
+            <label for="mod-title" class="form-label">Modul- / Lernzielbezeichnung *</label>
+            <input type="text" id="mod-title" class="form-input" required maxlength="120" placeholder="z. B. Projekt Software Engineering">
+          </div>
+          <div>
+            <label for="mod-code" class="form-label">Kürzel</label>
+            <input type="text" id="mod-code" class="form-input" maxlength="16" style="text-transform:uppercase;" placeholder="ISEF01">
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <label for="mod-exam-type" class="form-label">Prüfungsform *</label>
+            <select id="mod-exam-type" class="form-input">
+              <option value="Klausur">Klausur</option>
+              <option value="Projektbericht">Projektbericht</option>
+              <option value="Hausarbeit">Hausarbeit</option>
+              <option value="Fallstudie">Fallstudie</option>
+            </select>
+          </div>
+          <div>
+            <label for="mod-due-date" class="form-label">Zieltermin *</label>
+            <input type="date" id="mod-due-date" class="form-input" required>
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div>
+            <label for="mod-ects" class="form-label">ECTS *</label>
+            <input type="number" id="mod-ects" class="form-input tabular-nums" min="1" max="30" value="5" required>
+          </div>
+          <div>
+            <label for="mod-workload" class="form-label">Ziel-Workload (Std.) *</label>
+            <input type="number" id="mod-workload" class="form-input tabular-nums" min="1" max="900" value="150" required>
+            <p class="form-hint">Vorschlag: ECTS × 30 Std.</p>
+          </div>
+          <div>
+            <label for="mod-status" class="form-label">Status</label>
+            <select id="mod-status" class="form-input">
+              <option value="open">Offen</option>
+              <option value="in_progress">In Arbeit</option>
+              <option value="done">Erreicht</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <span class="form-label">Farbcodierung</span>
+          <div id="mod-color-picker" class="color-picker" role="radiogroup" aria-label="Modulfarbe wählen"></div>
+          <input type="hidden" id="mod-color" value="#0369A1">
+        </div>
+
+        <p id="module-form-error" class="form-error hidden" role="alert"></p>
+
+        <div class="modal-footer">
+          <button type="button" class="close-modal btn btn-secondary" data-close="module-modal">Abbrechen</button>
+          <button type="submit" class="btn btn-primary">Lernziel speichern</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 2: Lerneinheit / Zwischenziel (FA-03 / FA-05) -->
+  <div id="plan-item-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="plan-modal-title" data-modal-backdrop="plan-item-modal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="plan-modal-title" class="modal-title">Lerneinheit planen</h3>
+        <button type="button" class="close-modal btn-icon-plain" data-close="plan-item-modal" aria-label="Dialog schließen">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="plan-item-form" class="form-stack" novalidate>
+        <input type="hidden" id="plan-id">
+        <div>
+          <label for="plan-module-id" class="form-label">Studienmodul *</label>
+          <select id="plan-module-id" class="form-input" required></select>
+        </div>
+        <div>
+          <label for="plan-title" class="form-label">Bezeichnung der Lerneinheit / des Zwischenziels *</label>
+          <input type="text" id="plan-title" class="form-input" maxlength="160" required placeholder="z. B. Kapitel 3 zusammenfassen &amp; Übungsaufgaben lösen">
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label for="plan-date" class="form-label">Geplantes Datum *</label>
+            <input type="date" id="plan-date" class="form-input" required>
+          </div>
+          <div>
+            <label for="plan-minutes" class="form-label">Geplante Dauer (Minuten) *</label>
+            <input type="number" id="plan-minutes" class="form-input tabular-nums" min="5" max="720" step="5" value="90" required>
+          </div>
+        </div>
+        <label class="form-check-box" for="plan-is-milestone">
+          <input type="checkbox" id="plan-is-milestone">
+          <span>Als überprüfbares Zwischenziel (Meilenstein) unter „Lernziele &amp; Erfolge“ führen</span>
+        </label>
+        <p id="plan-form-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-footer">
+          <button type="button" class="close-modal btn btn-secondary" data-close="plan-item-modal">Abbrechen</button>
+          <button type="submit" class="btn btn-primary">Speichern</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 3: Einstellungen (FA-02 & FA-07) -->
+  <div id="settings-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" data-modal-backdrop="settings-modal">
+    <div class="modal-box is-md">
+      <div class="modal-header">
+        <h3 id="settings-modal-title" class="modal-title">Planungs- &amp; Warn-Einstellungen</h3>
+        <button type="button" class="close-modal btn-icon-plain" data-close="settings-modal" aria-label="Dialog schließen">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="settings-form" class="form-stack" novalidate>
+        <div>
+          <label for="set-capacity" class="form-label">Monatliche Lernkapazität (5–250 Std. / Monat)</label>
+          <input type="number" id="set-capacity" class="form-input tabular-nums" min="5" max="250" required>
+          <p class="form-hint">Wird für die Machbarkeitsprüfung in der 6-Monats-Matrix und das Dashboard genutzt.</p>
+        </div>
+
+        <div>
+          <label for="set-threshold" class="form-label">Inaktivitäts-Schwellwert (Tage ohne Lernzeit – FA-07)</label>
+          <div class="filter-group" style="margin-bottom:0.5rem;">
+            <button type="button" data-thresh="0" class="thresh-preset chip">0 Tage (Test)</button>
+            <button type="button" data-thresh="1" class="thresh-preset chip">1 Tag</button>
+            <button type="button" data-thresh="3" class="thresh-preset chip">3 Tage</button>
+            <button type="button" data-thresh="5" class="thresh-preset chip">5 Tage</button>
+          </div>
+          <input type="number" id="set-threshold" class="form-input tabular-nums" min="0" max="30" required>
+          <p class="form-hint">Tipp für die Abnahme: Auf 0 oder 1 stellen, um die Inaktivitätserkennung direkt zu testen.</p>
+        </div>
+
+        <p id="settings-error" class="form-error hidden" role="alert"></p>
+
+        <div class="modal-footer">
+          <button type="button" class="close-modal btn btn-secondary" data-close="settings-modal">Abbrechen</button>
+          <button type="submit" class="btn btn-primary">Einstellungen sichern</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 4: Bestätigungsdialog (Promise-basiert, Ersatz für window.confirm) -->
   <div id="confirm-modal" class="modal-overlay is-top hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
     <div class="modal-box is-sm">
       <div style="display:flex;align-items:flex-start;gap:0.875rem;">
