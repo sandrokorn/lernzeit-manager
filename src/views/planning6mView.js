@@ -337,24 +337,33 @@ export function renderSixMonthPlanningView(container, appState, actions) {
     btn.addEventListener('click', () => Modals.openModuleModal(btn.dataset.editMod));
   });
 
+  const isCurrent = (epoch) =>
+    typeof actions.isSessionActive === 'function'
+      ? actions.isSessionActive(epoch, userId)
+      : appState.session?.user?.id === userId;
+
   // Modul löschen inkl. Kaskaden-Hinweis (ON DELETE CASCADE in PostgreSQL)
   container.querySelectorAll('.del-mod-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const mod = appState.userData.modules.find((m) => m.id === btn.dataset.delMod);
+      const mod = appState.userData?.modules.find((m) => m.id === btn.dataset.delMod);
       if (!mod || !userId) return;
+      const epoch = appState.sessionEpoch;
 
       const confirmed = await Modals.confirm(
         'Studienmodul vollständig löschen?',
         `Möchten Sie „${mod.title}“ inklusive Grobplanung, geplanter Lerneinheiten und gebuchter Lernzeiten entfernen?`,
         'Endgültig löschen'
       );
-      if (!confirmed) return;
+      if (!confirmed || !isCurrent(epoch)) return;
 
       try {
-        appState.userData = await DataService.deleteModule(userId, mod.id);
+        const updated = await DataService.deleteModule(userId, mod.id);
+        if (!isCurrent(epoch)) return;
+        appState.userData = updated;
         actions.onDataChanged();
         showToast('Studienmodul inklusive zugehöriger Daten entfernt.', 'info');
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Studienmodul konnte nicht gelöscht werden.', 'error');
       }
     });
@@ -363,19 +372,23 @@ export function renderSixMonthPlanningView(container, appState, actions) {
   // Ziel-Workload automatisch auf alle Monate bis zum Zieltermin verteilen
   container.querySelectorAll('.auto-dist-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const mod = appState.userData.modules.find((m) => m.id === btn.dataset.autoDist);
+      const mod = appState.userData?.modules.find((m) => m.id === btn.dataset.autoDist);
       if (!mod || !userId) return;
+      const epoch = appState.sessionEpoch;
 
       try {
         btn.disabled = true;
-        appState.userData = await DataService.autoDistributeModule(
+        const updated = await DataService.autoDistributeModule(
           userId,
           mod,
           appState.userData.settings.planningStartMonth
         );
+        if (!isCurrent(epoch)) return;
+        appState.userData = updated;
         actions.onDataChanged();
         showToast(`Workload für „${mod.title}“ gleichmäßig verteilt.`, 'success');
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Automatische Verteilung fehlgeschlagen.', 'error');
       } finally {
         btn.disabled = false;
@@ -383,31 +396,51 @@ export function renderSixMonthPlanningView(container, appState, actions) {
     });
   });
 
-  // Matrix-Zellen direkt speichern und Summen ohne Fokusverlust aktualisieren
+  // Matrix-Zellen direkt speichern und Summen ohne Fokusverlust aktualisieren (PR3-BEF-01 & PR3-BEF-02)
   container.querySelectorAll('.matrix-input[data-matrix-mod]').forEach((input) => {
     input.addEventListener('change', async () => {
       if (!userId) return;
-      let val = parseInt(input.value, 10);
+      const epoch = appState.sessionEpoch;
+      const raw = input.value.trim();
+      let val;
 
-      if (Number.isNaN(val) || val < 0) {
+      if (raw === '') {
         val = 0;
         input.value = '0';
-        showToast('Negative Stunden sind nicht zulässig und wurden auf 0 gesetzt.', 'warning');
-      } else if (val > LIMITS.MAX_MATRIX_HOURS) {
-        val = LIMITS.MAX_MATRIX_HOURS;
+        showToast('Leeres Stundenfeld wurde als 0 Std. übernommen.', 'info');
+      } else {
+        const parsed = Number(raw.replace(',', '.'));
+        if (!Number.isFinite(parsed)) {
+          val = 0;
+          showToast('Ungültige Stundenangabe wurde auf 0 Std. gesetzt.', 'warning');
+        } else if (parsed < 0) {
+          val = 0;
+          showToast('Negative Stunden sind nicht zulässig und wurden auf 0 gesetzt.', 'warning');
+        } else if (parsed > LIMITS.MAX_MATRIX_HOURS) {
+          val = LIMITS.MAX_MATRIX_HOURS;
+          showToast(`Maximal ${LIMITS.MAX_MATRIX_HOURS} Stunden pro Zelle möglich.`, 'warning');
+        } else {
+          val = Math.trunc(parsed);
+          if (!Number.isInteger(parsed)) {
+            showToast(`Nachkommastellen wurden auf ganze Stunden (${val} Std.) übernommen.`, 'info');
+          }
+        }
+        // Feldanzeige immer mit dem berechneten und gespeicherten Ganzzahlwert synchronisieren
         input.value = String(val);
-        showToast(`Maximal ${LIMITS.MAX_MATRIX_HOURS} Stunden pro Zelle möglich.`, 'warning');
       }
 
       try {
-        appState.userData = await DataService.updateCoarsePlanCell(
+        const updated = await DataService.updateCoarsePlanCell(
           userId,
           input.dataset.matrixMod,
           input.dataset.matrixMonth,
           val
         );
+        if (!isCurrent(epoch)) return;
+        appState.userData = updated;
         updateMatrixSummaries(container, appState.userData, planningMonths);
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Änderung konnte nicht gespeichert werden.', 'error');
       }
     });
@@ -416,22 +449,32 @@ export function renderSixMonthPlanningView(container, appState, actions) {
   // Inline-Monatskapazität mit konsistenter 5–250-Std.-Validierung speichern
   document.getElementById('inline-capacity-input')?.addEventListener('change', async (e) => {
     if (!userId) return;
-    let val = parseInt(e.target.value, 10);
+    const epoch = appState.sessionEpoch;
+    const raw = e.target.value.trim();
+    const parsed = raw === '' ? Number.NaN : Number(raw.replace(',', '.'));
+    let val;
 
-    if (Number.isNaN(val) || val < LIMITS.MIN_CAPACITY) {
+    if (!Number.isFinite(parsed) || parsed < LIMITS.MIN_CAPACITY) {
       val = LIMITS.MIN_CAPACITY;
-      e.target.value = String(val);
       showToast(`Die monatliche Kapazität muss mindestens ${LIMITS.MIN_CAPACITY} Stunden betragen.`, 'warning');
-    } else if (val > LIMITS.MAX_CAPACITY) {
+    } else if (parsed > LIMITS.MAX_CAPACITY) {
       val = LIMITS.MAX_CAPACITY;
-      e.target.value = String(val);
       showToast(`Die monatliche Kapazität darf höchstens ${LIMITS.MAX_CAPACITY} Stunden betragen.`, 'warning');
+    } else {
+      val = Math.trunc(parsed);
+      if (!Number.isInteger(parsed)) {
+        showToast(`Monatskapazität wurde auf ganze Stunden (${val} Std.) übernommen.`, 'info');
+      }
     }
+    e.target.value = String(val);
 
     try {
-      appState.userData = await DataService.updateSettings(userId, { monthlyCapacityHours: val });
+      const updated = await DataService.updateSettings(userId, { monthlyCapacityHours: val });
+      if (!isCurrent(epoch)) return;
+      appState.userData = updated;
       updateMatrixSummaries(container, appState.userData, planningMonths);
     } catch (err) {
+      if (!isCurrent(epoch)) return;
       showToast(err.message || 'Kapazität konnte nicht gespeichert werden.', 'error');
     }
   });

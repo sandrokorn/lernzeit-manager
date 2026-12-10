@@ -144,10 +144,10 @@ export const DataService = {
 
     const [profileRes, modulesRes, targetsRes, blocksRes, sessionsRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
-      supabase.from('modules').select('*').order('created_at', { ascending: true }),
-      supabase.from('monthly_targets').select('*'),
-      supabase.from('study_blocks').select('*').order('scheduled_date', { ascending: true }),
-      supabase.from('study_sessions').select('*').order('session_date', { ascending: false }),
+      supabase.from('modules').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
+      supabase.from('monthly_targets').select('*').eq('user_id', userId),
+      supabase.from('study_blocks').select('*').eq('user_id', userId).order('scheduled_date', { ascending: true }),
+      supabase.from('study_sessions').select('*').eq('user_id', userId).order('session_date', { ascending: false }),
     ]);
 
     const firstError =

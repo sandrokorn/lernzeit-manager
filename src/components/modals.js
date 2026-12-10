@@ -28,6 +28,8 @@ let lastFocusedElement = null;
  */
 let modalContext = {
   getUserId: () => null,
+  getSessionEpoch: () => 0,
+  isSessionActive: () => true,
   getUserData: () => null,
   setUserData: () => {},
   onPlanItemSaved: () => {},
@@ -326,6 +328,7 @@ export const Modals = {
         );
       }
 
+      const epoch = modalContext.getSessionEpoch();
       const existingMod = id ? userData.modules.find((m) => m.id === id) : null;
       const submitBtn = e.target.querySelector('button[type="submit"]');
 
@@ -343,11 +346,13 @@ export const Modals = {
           color,
           existingCompletedAt: existingMod?.completedAt || null,
         });
+        if (!modalContext.isSessionActive(epoch, userId)) return;
         modalContext.setUserData(updated);
         hideModal('module-modal');
         modalContext.onDataMutated();
         showToast(id ? 'Studienmodul aktualisiert.' : 'Neues 6-Monats-Lernziel angelegt!', 'success');
       } catch (err) {
+        if (!modalContext.isSessionActive(epoch, userId)) return;
         showInlineError(errEl, err.message || 'Studienmodul konnte nicht gespeichert werden.');
       } finally {
         if (submitBtn) submitBtn.disabled = false;
@@ -371,7 +376,7 @@ export const Modals = {
       const isMilestone = document.getElementById('plan-is-milestone').checked;
 
       if (!moduleId) return showInlineError(errEl, 'Bitte wählen Sie ein Studienmodul.');
-      if (title.length < 2) return showInlineError(errEl, 'Bitte geben Sie eine Bezeichnung an.');
+      if (title.length < 2) return showInlineError(errEl, 'Bitte geben Sie eine Bezeichnung (mind. 2 Zeichen) an.');
       if (!DateUtils.isValidISO(date)) return showInlineError(errEl, 'Bitte wählen Sie ein gültiges Datum.');
       if (
         Number.isNaN(plannedMinutes) ||
@@ -384,6 +389,7 @@ export const Modals = {
         );
       }
 
+      const epoch = modalContext.getSessionEpoch();
       const submitBtn = e.target.querySelector('button[type="submit"]');
       try {
         if (submitBtn) submitBtn.disabled = true;
@@ -395,12 +401,14 @@ export const Modals = {
           plannedMinutes,
           isMilestone,
         });
+        if (!modalContext.isSessionActive(epoch, userId)) return;
         modalContext.setUserData(updated);
         modalContext.onPlanItemSaved(date);
         hideModal('plan-item-modal');
         modalContext.onDataMutated();
         showToast(id ? 'Lerneinheit aktualisiert.' : 'Lerneinheit geplant!', 'success');
       } catch (err) {
+        if (!modalContext.isSessionActive(epoch, userId)) return;
         showInlineError(errEl, err.message || 'Lerneinheit konnte nicht gespeichert werden.');
       } finally {
         if (submitBtn) submitBtn.disabled = false;
@@ -432,6 +440,7 @@ export const Modals = {
         );
       }
 
+      const epoch = modalContext.getSessionEpoch();
       const submitBtn = e.target.querySelector('button[type="submit"]');
       try {
         if (submitBtn) submitBtn.disabled = true;
@@ -439,11 +448,13 @@ export const Modals = {
           monthlyCapacityHours: cap,
           inactivityThresholdDays: thresh,
         });
+        if (!modalContext.isSessionActive(epoch, userId)) return;
         modalContext.setUserData(updated);
         hideModal('settings-modal');
         modalContext.onDataMutated();
         showToast('Einstellungen gespeichert.', 'success');
       } catch (err) {
+        if (!modalContext.isSessionActive(epoch, userId)) return;
         showInlineError(errEl, err.message || 'Einstellungen konnten nicht gespeichert werden.');
       } finally {
         if (submitBtn) submitBtn.disabled = false;

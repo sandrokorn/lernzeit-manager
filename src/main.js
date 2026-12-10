@@ -18,6 +18,7 @@ import { renderMonthlyPlanningView } from './views/monthlyView.js';
 const appState = {
   session: null,
   userData: null,
+  sessionEpoch: 0,
   currentView: 'planning6m',
   monthlyState: {
     selectedMonth: DateUtils.getCurrentMonthKey(),
@@ -27,6 +28,30 @@ const appState = {
   },
 };
 
+/**
+ * Erhöht die Sitzungs-Generation bei Login, Logout oder Kontowechsel,
+ * damit verspätet eintreffende Antworten älterer Requests verworfen werden (PR2-T02).
+ * @returns {number}
+ */
+function bumpSessionEpoch() {
+  appState.sessionEpoch += 1;
+  return appState.sessionEpoch;
+}
+
+/**
+ * Prüft nach asynchronen Abfragen, ob noch exakt dieselbe Benutzersitzung aktiv ist.
+ * @param {number} epoch
+ * @param {string|null|undefined} userId
+ * @returns {boolean}
+ */
+function isSessionActive(epoch, userId) {
+  return (
+    epoch === appState.sessionEpoch &&
+    Boolean(userId) &&
+    appState.session?.user?.id === userId
+  );
+}
+
 /* =================================================================== */
 /* 1. SHELL-HILFSFUNKTIONEN (SIDEBAR, PROFILKOPF & BADGES)             */
 /* =================================================================== */
@@ -35,79 +60,6 @@ const appState = {
 function closeMobileSidebar() {
   document.getElementById('sidebar')?.classList.remove('is-open');
   document.getElementById('mobile-sidebar-backdrop')?.classList.add('hidden');
-}
-
-/**
- * Leert mandantenspezifische Zustände, Filter und DOM-Inhalte beim Abmelden
- * oder Kontowechsel, damit keine Altdaten stehen bleiben (PR-#2-Fix T02).
- */
-function resetTenantState() {
-  appState.userData = null;
-  appState.monthlyState.moduleFilter = 'all';
-  appState.monthlyState.statusFilter = 'all';
-
-  const mainEl = document.getElementById('main-content');
-  if (mainEl) mainEl.innerHTML = '';
-
-  const navBadge = document.getElementById('nav-overdue-badge');
-  if (navBadge) {
-    navBadge.textContent = '0';
-    navBadge.classList.add('hidden');
-  }
-}
-
-/** Zeigt während des Mandanten-Abrufs einen neutralen Ladezustand an. */
-function renderLoadingState() {
-  const container = document.getElementById('main-content');
-  if (!container) return;
-
-  SecurityUtils.setSafeHtml(
-    container,
-    `
-    <div class="card card-lg">
-      <div class="section-header">
-        <div>
-          <span class="badge badge-primary">Supabase Cloud</span>
-          <h3 class="section-title" style="margin-top:0.5rem;">Mandantendaten werden geladen …</h3>
-          <p class="section-subtitle" style="margin-top:0.25rem;">
-            Module, Planungsmatrix und Lernblöcke werden sicher abgerufen.
-          </p>
-        </div>
-      </div>
-    </div>
-    `
-  );
-}
-
-/** Zeigt bei fehlgeschlagenem Datenabruf einen klaren Fehlerhinweis inkl. Neustart-Button (T01). */
-function renderLoadErrorState(message) {
-  const container = document.getElementById('main-content');
-  if (!container) return;
-
-  SecurityUtils.setSafeHtml(
-    container,
-    `
-    <div class="card card-lg">
-      <div class="section-header">
-        <div>
-          <span class="badge badge-accent">Datenabruf fehlgeschlagen</span>
-          <h3 class="section-title" style="margin-top:0.5rem;">Mandantendaten konnten nicht geladen werden</h3>
-          <p class="section-subtitle" style="margin-top:0.25rem;">
-            ${SecurityUtils.escapeHtml(message)}
-          </p>
-        </div>
-        <button type="button" id="retry-load-btn" class="btn btn-primary btn-sm">
-          <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
-          <span>Erneut versuchen</span>
-        </button>
-      </div>
-    </div>
-    `
-  );
-
-  document.getElementById('retry-load-btn')?.addEventListener('click', () => {
-    if (appState.session) enterApp(appState.session);
-  });
 }
 
 /**
@@ -153,13 +105,7 @@ function updateProfileHeader() {
  */
 function updateOverdueBadge() {
   const navBadge = document.getElementById('nav-overdue-badge');
-  if (!navBadge) return;
-
-  if (!appState.userData) {
-    navBadge.textContent = '0';
-    navBadge.classList.add('hidden');
-    return;
-  }
+  if (!navBadge || !appState.userData) return;
 
   const today = DateUtils.getTodayISO();
   const overdueCount = (appState.userData.planItems || []).filter(
@@ -276,6 +222,7 @@ function renderCurrentView() {
   if (!container || !appState.userData) return;
 
   const actions = {
+    isSessionActive: (epoch, userId) => isSessionActive(epoch, userId),
     rerender: () => renderCurrentView(),
     onDataChanged: () => {
       updateProfileHeader();
@@ -326,22 +273,29 @@ function navigateTo(view) {
 async function handleDemoReset() {
   const userId = appState.session?.user?.id;
   if (!userId) return;
+  const epoch = appState.sessionEpoch;
 
   const ok = await Modals.confirm(
     'Demo-Daten zurücksetzen?',
     'Alle Daten dieses Demo-Accounts werden tagesaktuell auf den Ausgangszustand zurückgesetzt.',
     'Zurücksetzen'
   );
-  if (!ok) return;
+  if (!ok || !isSessionActive(epoch, userId)) return;
 
   try {
     const res = await AuthService.resetMyDemoData();
-    appState.userData = await DataService.getUserData(userId);
+    if (!isSessionActive(epoch, userId)) return;
+
+    const freshData = await DataService.getUserData(userId);
+    if (!isSessionActive(epoch, userId)) return;
+
+    appState.userData = freshData;
     updateProfileHeader();
     updateOverdueBadge();
     renderCurrentView();
     showToast(res?.message || 'Demo-Daten wurden wiederhergestellt.', 'success');
   } catch (err) {
+    if (!isSessionActive(epoch, userId)) return;
     showToast(err.message || 'Demo-Reset fehlgeschlagen.', 'error');
   }
 }
@@ -350,48 +304,56 @@ async function handleDemoReset() {
 /* 3. SESSION-WECHSEL & SHELL-EVENTS                                   */
 /* =================================================================== */
 
-/** Blendet die geschützte App-Shell aus und kehrt zur Login-Ansicht zurück. */
+/** Blendet die geschützte App-Shell aus, invalidiert laufende Requests und kehrt zum Login zurück. */
 function showAuthScreen() {
+  bumpSessionEpoch();
   appState.session = null;
-  resetTenantState();
+  appState.userData = null;
+  document.getElementById('main-content')?.replaceChildren();
+  document.getElementById('nav-overdue-badge')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.add('hidden');
   document.getElementById('auth-view')?.classList.remove('hidden');
 }
 
 /**
  * Lädt nach erfolgreichem Login den vollständigen Mandanten-Datenbestand aus
- * Supabase und öffnet die Anwendung.
+ * Supabase und öffnet die Anwendung. Verspätete Antworten vorheriger Konten
+ * werden über die Session-Generation verworfen (PR2-T02).
  * @param {object|null} session - Aktive Supabase-Session.
  */
 async function enterApp(session) {
-  if (!session) {
+  if (!session?.user?.id) {
     showAuthScreen();
     return;
   }
 
-  appState.session = session;
-  resetTenantState();
-  updateProfileHeader();
+  const userId = session.user.id;
+  const epoch = bumpSessionEpoch();
 
+  appState.session = session;
+  appState.userData = null;
   document.getElementById('auth-view')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.remove('hidden');
-  renderLoadingState();
+  updateProfileHeader();
 
   try {
-    appState.userData = await DataService.getUserData(session.user.id);
+    const loadedData = await DataService.getUserData(userId);
+    if (!isSessionActive(epoch, userId)) return;
+
+    appState.userData = loadedData;
     const months = DateUtils.generatePlanningMonths(appState.userData.settings.planningStartMonth);
     const todayMonth = DateUtils.getCurrentMonthKey();
     appState.monthlyState.selectedMonth = months.some((m) => m.key === todayMonth)
       ? todayMonth
       : months[0].key;
   } catch (err) {
+    if (!isSessionActive(epoch, userId)) return;
     console.error('Fehler beim Laden der Mandantendaten:', err);
-    const msg = err.message || 'Mandantendaten konnten nicht geladen werden.';
-    showToast(msg, 'error');
-    renderLoadErrorState(msg);
+    showToast(err.message || 'Mandantendaten konnten nicht geladen werden.', 'error');
     return;
   }
 
+  if (!isSessionActive(epoch, userId)) return;
   updateProfileHeader();
   updateOverdueBadge();
   navigateTo(appState.currentView || 'planning6m');
@@ -477,6 +439,7 @@ function bindShellEvents() {
 
   document.getElementById('profile-logout-btn')?.addEventListener('click', async () => {
     profDrop?.classList.add('hidden');
+    bumpSessionEpoch();
     try {
       await AuthService.signOut();
       showAuthScreen();
@@ -500,6 +463,8 @@ async function bootstrap() {
 
   Modals.init({
     getUserId: () => appState.session?.user?.id || null,
+    getSessionEpoch: () => appState.sessionEpoch,
+    isSessionActive: (epoch, userId) => isSessionActive(epoch, userId),
     getUserData: () => appState.userData,
     setUserData: (data) => {
       appState.userData = data;

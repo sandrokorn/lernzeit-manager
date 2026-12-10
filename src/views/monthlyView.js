@@ -94,20 +94,20 @@ export function renderMonthlyPlanningView(container, appState, actions) {
 
     return `
       <div class="list-item ${isOverdue ? 'list-item-overdue' : ''}">
-        <div style="display:flex;align-items:flex-start;gap:0.75rem;min-width:0;flex:1 1 16rem;">
+        <div class="list-item-main">
           <button type="button" data-toggle-plan="${safeId}"
             class="toggle-plan-btn check-btn ${isDone ? 'is-checked' : ''}"
             title="Status umschalten" aria-label="Status für ${SecurityUtils.escapeHtml(item.title)} umschalten">
             ${isDone ? '<i class="fa-solid fa-check" aria-hidden="true"></i>' : ''}
           </button>
-          <div class="min-w-0">
+          <div class="list-item-body">
             <div class="filter-group">
-              <p style="font-weight:600;font-size:0.875rem;" class="${isDone ? 'line-through' : ''}">${SecurityUtils.escapeHtml(item.title)}</p>
+              <p class="list-item-title ${isDone ? 'line-through' : ''}">${SecurityUtils.escapeHtml(item.title)}</p>
               ${item.isMilestone ? '<span class="badge badge-accent" style="font-size:0.625rem;text-transform:uppercase;">Zwischenziel</span>' : ''}
               ${statusPill}
             </div>
             <div class="filter-group section-subtitle" style="margin-top:0.3rem;gap:0.75rem;">
-              <span style="display:inline-flex;align-items:center;gap:0.35rem;">
+              <span class="list-item-meta">
                 <span class="dot dot-sm" style="background:${SecurityUtils.sanitizeColor(mod?.color)};"></span>
                 ${SecurityUtils.escapeHtml(mod?.title || 'Unbekanntes Modul')}
               </span>
@@ -278,19 +278,27 @@ export function renderMonthlyPlanningView(container, appState, actions) {
     });
   });
 
+  const isCurrent = (epoch) =>
+    typeof actions.isSessionActive === 'function'
+      ? actions.isSessionActive(epoch, userId)
+      : appState.session?.user?.id === userId;
+
   // Lerneinheit abhaken oder wieder öffnen
   container.querySelectorAll('.toggle-plan-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!userId) return;
-      const item = appState.userData.planItems.find((p) => p.id === btn.dataset.togglePlan);
+      const item = appState.userData?.planItems.find((p) => p.id === btn.dataset.togglePlan);
       if (!item) return;
+      const epoch = appState.sessionEpoch;
 
       try {
         const res = await DataService.togglePlanItemStatus(userId, item.id, item.status);
+        if (!isCurrent(epoch)) return;
         appState.userData = res.data;
         actions.onDataChanged();
         showToast(res.isDone ? 'Lerneinheit als erledigt markiert!' : 'Status wieder geöffnet.', 'success');
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Status konnte nicht aktualisiert werden.', 'error');
       }
     });
@@ -299,7 +307,7 @@ export function renderMonthlyPlanningView(container, appState, actions) {
   // Schnellstart der Stoppuhr für eine Lerneinheit (vollständige Timer-Logik folgt in PR #4)
   container.querySelectorAll('.start-plan-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const item = appState.userData.planItems.find((p) => p.id === btn.dataset.startPlan);
+      const item = appState.userData?.planItems.find((p) => p.id === btn.dataset.startPlan);
       if (!item) return;
       actions.onStartTimerForPlan(item);
     });
@@ -312,21 +320,25 @@ export function renderMonthlyPlanningView(container, appState, actions) {
   container.querySelectorAll('.del-plan-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!userId) return;
-      const item = appState.userData.planItems.find((p) => p.id === btn.dataset.delPlan);
+      const item = appState.userData?.planItems.find((p) => p.id === btn.dataset.delPlan);
       if (!item) return;
+      const epoch = appState.sessionEpoch;
 
       const confirmed = await Modals.confirm(
         'Lerneinheit löschen?',
         `Soll „${item.title}“ aus Ihrer Monatsplanung entfernt werden?`,
         'Löschen'
       );
-      if (!confirmed) return;
+      if (!confirmed || !isCurrent(epoch)) return;
 
       try {
-        appState.userData = await DataService.deletePlanItem(userId, item.id);
+        const updated = await DataService.deletePlanItem(userId, item.id);
+        if (!isCurrent(epoch)) return;
+        appState.userData = updated;
         actions.onDataChanged();
         showToast('Lerneinheit gelöscht.', 'info');
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Lerneinheit konnte nicht gelöscht werden.', 'error');
       }
     });
