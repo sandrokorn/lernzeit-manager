@@ -5,12 +5,12 @@
      1. Design-Tokens (Light Mode & Dark Mode via CSS-Variablen)
      2. Basis-Styles & Responsive Layouts (Auth-View, App-Shell, Sidebar, Topbar)
      3. UI-Komponenten (Karten, Buttons, Formulare, 6M-Matrix, Stoppuhr, Modale, Toasts)
-   Hinweis: Eigenes CSS3-Designsystem auf Basis von CSS-Custom Properties
-            ohne externes UI-Framework.
+   Hinweis: Eigenes Designsystem ohne Tailwind Play CDN – funktioniert auch
+   komplett offline sowie per Doppelklick (file://) ohne Build-Prozess.
    ========================================================================== */
 
 /* ==========================================================================
-   1. DESIGN-TOKENS – FARBSCHEMA "OZEAN" (LIGHT & DARK MODE)
+   DESIGN-TOKENS – FARBSCHEMA "OZEAN" (LIGHT & DARK MODE)
    Zentrale CSS-Variablen für konsistente Farben, Abstände, Radien und Schatten.
    ========================================================================== */
 
@@ -114,7 +114,7 @@
 }
 
 /* ==========================================================================
-   2. BASIS-STYLES & LAYOUT-ARCHITEKTUR (AUTH-VIEW, APP-SHELL, SIDEBAR, TOPBAR)
+   BASIS-STYLES & LAYOUT-ARCHITEKTUR (AUTH-VIEW, APP-SHELL, SIDEBAR, TOPBAR)
    ========================================================================== */
 
 *,
@@ -223,7 +223,7 @@ textarea:focus-visible {
 }
 
 /* ==========================================================================
-   A. AUTHENTIFIZIERUNGS-LAYOUT
+   1. AUTHENTIFIZIERUNGS-LAYOUT
    ========================================================================== */
 .auth-view {
   min-height: 100vh;
@@ -232,15 +232,11 @@ textarea:focus-visible {
   position: relative;
 }
 
-.btn-icon.auth-theme-toggle {
+.auth-theme-toggle {
   position: fixed;
   top: 1rem;
   right: 1rem;
   z-index: 30;
-  gap: 0.45rem;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.75rem;
-  font-weight: 600;
 }
 
 .auth-brand {
@@ -374,7 +370,7 @@ textarea:focus-visible {
 }
 
 /* ==========================================================================
-   B. APP-SHELL (SIDEBAR, TOPBAR, HAUPTINHALT)
+   2. APP-SHELL (SIDEBAR, TOPBAR, HAUPTINHALT)
    ========================================================================== */
 .app-shell {
   min-height: 100vh;
@@ -666,7 +662,7 @@ textarea:focus-visible {
 }
 
 /* ==========================================================================
-   3. UI-KOMPONENTEN: KARTEN, BUTTONS, FORMULARE, MATRIX, STOPPUHR, MODALE, TOASTS
+   UI-KOMPONENTEN: KARTEN, BUTTONS, FORMULARE, MATRIX, STOPPUHR, MODALE, TOASTS
    ========================================================================== */
 
 /* Karten & Container */
@@ -1441,9 +1437,47 @@ textarea:focus-visible {
   background-color: var(--bg-canvas);
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem;
+}
+
+.list-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-width: 0;
+  flex: 1 1 16rem;
+  max-width: 100%;
+}
+
+.list-item-body {
+  min-width: 0;
+  flex: 1 1 0%;
+  max-width: 100%;
+}
+
+.list-item-body .filter-group {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.list-item-title {
+  font-weight: 600;
+  font-size: 0.875rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.list-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .list-item-overdue {
