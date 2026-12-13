@@ -32,6 +32,9 @@ export const StopwatchEngine = {
   /** @type {string|null} */
   userId: null,
 
+  /** Generation-Zähler gegen verspätete active_timers-Antworten nach Kontowechsel (PR2-T02). */
+  loadEpoch: 0,
+
   /** @type {ReturnType<typeof createDefaultState>} */
   state: createDefaultState(),
 
@@ -46,18 +49,23 @@ export const StopwatchEngine = {
 
   /**
    * Lädt beim Login oder nach einem Demo-Reset einen ggf. aktiven Timer aus Supabase.
+   * Verspätete Antworten vorheriger Konten werden über loadEpoch verworfen (PR2-T02).
    * @param {string} userId
    * @returns {Promise<void>}
    */
   async load(userId) {
+    this.loadEpoch += 1;
+    const epoch = this.loadEpoch;
     this.userId = userId;
     this.stopTick();
     this._clearPendingPersist();
 
     try {
       const saved = await DataService.getActiveTimer(userId);
+      if (epoch !== this.loadEpoch || this.userId !== userId) return;
       this.state = saved ? { ...createDefaultState(), ...saved } : createDefaultState();
     } catch (err) {
+      if (epoch !== this.loadEpoch || this.userId !== userId) return;
       console.warn('Aktiver Timer konnte nicht geladen werden – Start mit leerem Zustand:', err);
       this.state = createDefaultState();
     }
@@ -68,14 +76,16 @@ export const StopwatchEngine = {
     this.notify();
   },
 
-  /** Stoppt das UI-Intervall beim Abmelden, ohne den serverseitigen Timer zu löschen. */
+  /** Stoppt das UI-Intervall beim Abmelden und invalidiert laufende Ladeabfragen. */
   detach() {
+    this.loadEpoch += 1;
     this.stopTick();
     this._clearPendingPersist();
     this.userId = null;
     this.state = createDefaultState();
     this.notify();
   },
+
 
   /**
    * Berechnet die insgesamt verstrichene Lernzeit in Millisekunden (max. 24 Std.).
@@ -189,15 +199,21 @@ export const StopwatchEngine = {
    * Schreibt den aktuellen Timer-Zustand asynchron in Supabase (public.active_timers).
    * @returns {Promise<void>}
    */
-  async persist() {
+    async persist() {
     this._clearPendingPersist();
-    if (!this.userId) return;
+    const uid = this.userId;
+    const epoch = this.loadEpoch;
+    if (!uid) return;
+    const snapshot = { ...this.state };
     try {
-      await DataService.saveActiveTimer(this.userId, this.state);
+      await DataService.saveActiveTimer(uid, snapshot);
+      if (epoch !== this.loadEpoch || this.userId !== uid) return;
     } catch (err) {
+      if (epoch !== this.loadEpoch || this.userId !== uid) return;
       console.warn('Stoppuhr-Zustand konnte nicht in Supabase gespeichert werden:', err);
     }
   },
+
 
   /** @private Verzögert das Speichern beim Tippen der Fokus-Notiz um 500 ms. */
   _schedulePersist() {

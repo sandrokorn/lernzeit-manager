@@ -283,16 +283,17 @@ export function renderStopwatchView(container, appState, actions) {
                   const safeId = SecurityUtils.sanitizeId(log.id);
                   return `
               <div class="log-row">
-                <div class="min-w-0">
+                <div class="list-item-body" style="flex:1 1 16rem;">
                   <div class="filter-group">
                     <span class="dot dot-sm" style="background:${SecurityUtils.sanitizeColor(mod?.color)};"></span>
-                    <strong style="font-size:0.875rem;">${SecurityUtils.escapeHtml(mod?.title || 'Modul')}</strong>
+                    <strong class="list-item-title">${SecurityUtils.escapeHtml(mod?.title || 'Modul')}</strong>
                     <span class="badge ${log.source === 'stopwatch' ? 'badge-primary' : 'badge-accent'}" style="font-size:0.625rem;text-transform:uppercase;">
                       ${log.source === 'stopwatch' ? 'Stoppuhr' : 'Manuell'}
                     </span>
                   </div>
-                  <p class="section-subtitle" style="margin-top:0.25rem;">${SecurityUtils.escapeHtml(log.note || 'Ohne Notiz')}</p>
+                  <p class="section-subtitle" style="margin-top:0.25rem;overflow-wrap:anywhere;word-break:break-word;">${SecurityUtils.escapeHtml(log.note || 'Ohne Notiz')}</p>
                 </div>
+
                 <div class="filter-group shrink-0">
                   <div style="text-align:right;" class="tabular-nums">
                     <p class="text-heading" style="font-weight:700;font-size:0.875rem;">${DateUtils.formatDurationHM(log.minutes)}</p>
@@ -358,25 +359,33 @@ export function renderStopwatchView(container, appState, actions) {
     StopwatchEngine.pause();
   });
 
+    const isCurrent = (epoch) =>
+    typeof actions.isSessionActive === 'function'
+      ? actions.isSessionActive(epoch, userId)
+      : appState.session?.user?.id === userId;
+
   document.getElementById('sw-btn-discard')?.addEventListener('click', async () => {
+    const epoch = appState.sessionEpoch;
     const ok = await Modals.confirm(
       'Laufende Messung verwerfen?',
       'Die aktuell gemessene Zeit geht verloren und wird nicht gebucht.',
       'Verwerfen'
     );
-    if (!ok) return;
+    if (!ok || !isCurrent(epoch)) return;
     await StopwatchEngine.discard();
+    if (!isCurrent(epoch)) return;
     actions.rerender();
     showToast('Zeitmessung verworfen.', 'info');
   });
 
   document.getElementById('sw-btn-book')?.addEventListener('click', async (e) => {
     if (!userId) return;
+    const epoch = appState.sessionEpoch;
     const bookBtn = e.currentTarget;
     const elapsedMs = StopwatchEngine.getElapsedMs();
     const wasRoundedUp = elapsedMs < 60000;
     const minutes = Math.max(1, Math.round(elapsedMs / 60000));
-    const mId = StopwatchEngine.state.moduleId || modSel?.value || appState.userData.modules[0]?.id;
+    const mId = StopwatchEngine.state.moduleId || modSel?.value || appState.userData?.modules[0]?.id;
 
     if (!mId) {
       showToast('Bitte wählen Sie ein Studienmodul aus.', 'error');
@@ -389,7 +398,7 @@ export function renderStopwatchView(container, appState, actions) {
 
     try {
       bookBtn.disabled = true;
-      appState.userData = await DataService.addStudyLog(
+      const updated = await DataService.addStudyLog(
         userId,
         {
           moduleId: mId,
@@ -401,7 +410,10 @@ export function renderStopwatchView(container, appState, actions) {
         },
         markDone
       );
+      if (!isCurrent(epoch)) return;
+      appState.userData = updated;
       await StopwatchEngine.discard();
+      if (!isCurrent(epoch)) return;
       appState.stopwatchTab = 'history';
       actions.onDataChanged();
       showToast(
@@ -411,6 +423,7 @@ export function renderStopwatchView(container, appState, actions) {
         'success'
       );
     } catch (err) {
+      if (!isCurrent(epoch)) return;
       showToast(err.message || 'Lernzeit konnte nicht verbucht werden.', 'error');
     } finally {
       bookBtn.disabled = false;
@@ -435,7 +448,10 @@ export function renderStopwatchView(container, appState, actions) {
     const moduleId = manModSel.value;
     const planItemId = manPlanSel.value || null;
     const date = document.getElementById('man-date').value;
-    const minutes = parseInt(document.getElementById('man-minutes').value, 10);
+    const minInput = document.getElementById('man-minutes');
+    const rawMin = minInput.value.trim();
+    const parsedMin = rawMin === '' ? Number.NaN : Number(rawMin.replace(',', '.'));
+    const minutes = Number.isFinite(parsedMin) ? Math.trunc(parsedMin) : Number.NaN;
     const note = document.getElementById('man-note').value.trim();
 
     if (!moduleId) {
@@ -458,11 +474,13 @@ export function renderStopwatchView(container, appState, actions) {
       errEl.classList.remove('hidden');
       return;
     }
+    minInput.value = String(minutes);
 
+    const epoch = appState.sessionEpoch;
     const submitBtn = document.getElementById('man-submit-btn');
     try {
       if (submitBtn) submitBtn.disabled = true;
-      appState.userData = await DataService.addStudyLog(userId, {
+      const updated = await DataService.addStudyLog(userId, {
         moduleId,
         planItemId,
         date,
@@ -470,10 +488,13 @@ export function renderStopwatchView(container, appState, actions) {
         note: note || 'Nachträglich gebuchte Lerneinheit',
         source: 'manual',
       });
+      if (!isCurrent(epoch)) return;
+      appState.userData = updated;
       appState.stopwatchTab = 'history';
       actions.onDataChanged();
       showToast(`${DateUtils.formatDurationHM(minutes)} nachträglich gebucht.`, 'success');
     } catch (err) {
+      if (!isCurrent(epoch)) return;
       errEl.textContent = err.message || 'Buchung konnte nicht gespeichert werden.';
       errEl.classList.remove('hidden');
     } finally {
@@ -494,18 +515,22 @@ export function renderStopwatchView(container, appState, actions) {
   container.querySelectorAll('.del-log-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!userId) return;
+      const epoch = appState.sessionEpoch;
       const ok = await Modals.confirm(
         'Lernzeit-Eintrag löschen?',
         'Dieser Eintrag wird aus Ihrem Lern-Log und den Soll-Ist-Diagrammen entfernt.',
         'Löschen'
       );
-      if (!ok) return;
+      if (!ok || !isCurrent(epoch)) return;
 
       try {
-        appState.userData = await DataService.deleteStudyLog(userId, btn.dataset.delLog);
+        const updated = await DataService.deleteStudyLog(userId, btn.dataset.delLog);
+        if (!isCurrent(epoch)) return;
+        appState.userData = updated;
         actions.onDataChanged();
         showToast('Buchung gelöscht.', 'info');
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Buchung konnte nicht gelöscht werden.', 'error');
       }
     });

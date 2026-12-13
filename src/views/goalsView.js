@@ -11,13 +11,18 @@ import { Modals } from '../components/modals.js';
 /**
  * Rendert die Zielerreichungs-Übersicht in den Hauptcontainer.
  * @param {HTMLElement} container
- * @param {{ session: object, userData: object, goalsFilter: { status: string, moduleId: string } }} appState
- * @param {{ rerender: () => void, onDataChanged: () => void }} actions
+ * @param {{ session: object, userData: object, sessionEpoch?: number, goalsFilter: { status: string, moduleId: string } }} appState
+ * @param {{ rerender: () => void, onDataChanged: () => void, isSessionActive?: (epoch: number, userId: string) => boolean }} actions
  */
 export function renderGoalsView(container, appState, actions) {
   const userId = appState.session?.user?.id;
   const { modules, planItems } = appState.userData;
   const { status, moduleId } = appState.goalsFilter;
+
+  const isCurrent = (epoch) =>
+    typeof actions.isSessionActive === 'function'
+      ? actions.isSessionActive(epoch, userId)
+      : appState.session?.user?.id === userId;
 
   const filteredModules = modules
     .filter((m) => moduleId === 'all' || m.id === moduleId)
@@ -44,17 +49,17 @@ export function renderGoalsView(container, appState, actions) {
             const safeId = SecurityUtils.sanitizeId(mod.id);
             return `
         <div class="list-item ${isDone ? 'list-item-done' : ''}">
-          <div style="display:flex;align-items:flex-start;gap:0.75rem;">
+          <div class="list-item-main">
             <span class="dot" style="margin-top:0.3rem;background:${SecurityUtils.sanitizeColor(mod.color)};"></span>
-            <div>
-              <p style="font-weight:700;font-size:0.875rem;">${SecurityUtils.escapeHtml(mod.title)}</p>
+            <div class="list-item-body">
+              <p class="list-item-title" style="font-weight:700;">${SecurityUtils.escapeHtml(mod.title)}</p>
               <p class="section-subtitle">
                 ${SecurityUtils.escapeHtml(mod.examType)} · ${Number(mod.ects)} ECTS · Zieltermin: ${DateUtils.formatDE(mod.dueDate)}
                 ${isDone && mod.completedAt ? ` · <strong class="text-heading">Erreicht am ${DateUtils.formatDE(mod.completedAt)}</strong>` : ''}
               </p>
             </div>
           </div>
-          <select data-goal-mod-status="${safeId}" class="goal-mod-status form-input form-input-sm" style="font-weight:600;" aria-label="Status für ${SecurityUtils.escapeHtml(mod.title)}">
+          <select data-goal-mod-status="${safeId}" class="goal-mod-status form-input form-input-sm shrink-0" style="font-weight:600;" aria-label="Status für ${SecurityUtils.escapeHtml(mod.title)}">
             <option value="open" ${mod.status === 'open' ? 'selected' : ''}>Offen</option>
             <option value="in_progress" ${mod.status === 'in_progress' ? 'selected' : ''}>In Arbeit</option>
             <option value="done" ${mod.status === 'done' ? 'selected' : ''}>Erreicht ✓</option>
@@ -79,14 +84,14 @@ export function renderGoalsView(container, appState, actions) {
             const safeId = SecurityUtils.sanitizeId(ms.id);
             return `
         <div class="list-item ${isDone ? 'list-item-done' : ''}">
-          <div style="display:flex;align-items:flex-start;gap:0.75rem;min-width:0;flex:1;">
+          <div class="list-item-main">
             <button type="button" data-toggle-ms="${safeId}"
               class="toggle-ms-btn check-btn ${isDone ? 'is-checked' : ''}"
               aria-label="Zwischenziel ${SecurityUtils.escapeHtml(ms.title)} umschalten">
               ${isDone ? '<i class="fa-solid fa-check" aria-hidden="true"></i>' : ''}
             </button>
-            <div class="min-w-0">
-              <p style="font-weight:600;font-size:0.875rem;" class="${isDone ? 'line-through' : ''}">${SecurityUtils.escapeHtml(ms.title)}</p>
+            <div class="list-item-body">
+              <p class="list-item-title ${isDone ? 'line-through' : ''}">${SecurityUtils.escapeHtml(ms.title)}</p>
               <p class="section-subtitle">
                 ${SecurityUtils.escapeHtml(mod?.title || 'Modul')} · Geplant: ${DateUtils.formatDE(ms.date)}
                 ${isDone && ms.completedAt ? ` · <strong class="text-heading">Abgehakt am ${DateUtils.formatDE(ms.completedAt)}</strong>` : ''}
@@ -177,15 +182,19 @@ export function renderGoalsView(container, appState, actions) {
   container.querySelectorAll('.goal-mod-status').forEach((sel) => {
     sel.addEventListener('change', async () => {
       if (!userId) return;
-      const mod = appState.userData.modules.find((m) => m.id === sel.dataset.goalModStatus);
+      const mod = appState.userData?.modules.find((m) => m.id === sel.dataset.goalModStatus);
       if (!mod) return;
+      const epoch = appState.sessionEpoch;
 
       try {
         sel.disabled = true;
-        appState.userData = await DataService.updateModuleStatus(userId, mod.id, sel.value);
+        const updated = await DataService.updateModuleStatus(userId, mod.id, sel.value);
+        if (!isCurrent(epoch)) return;
+        appState.userData = updated;
         actions.onDataChanged();
         showToast(`Status für „${mod.title}“ aktualisiert.`, 'success');
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Status konnte nicht aktualisiert werden.', 'error');
         actions.rerender();
       }
@@ -196,15 +205,18 @@ export function renderGoalsView(container, appState, actions) {
   container.querySelectorAll('.toggle-ms-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!userId) return;
-      const item = appState.userData.planItems.find((p) => p.id === btn.dataset.toggleMs);
+      const item = appState.userData?.planItems.find((p) => p.id === btn.dataset.toggleMs);
       if (!item) return;
+      const epoch = appState.sessionEpoch;
 
       try {
         const res = await DataService.togglePlanItemStatus(userId, item.id, item.status);
+        if (!isCurrent(epoch)) return;
         appState.userData = res.data;
         actions.onDataChanged();
         showToast(res.isDone ? 'Zwischenziel erreicht!' : 'Zwischenziel wieder geöffnet.', 'success');
       } catch (err) {
+        if (!isCurrent(epoch)) return;
         showToast(err.message || 'Zwischenziel konnte nicht aktualisiert werden.', 'error');
       }
     });
