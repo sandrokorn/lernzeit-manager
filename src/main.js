@@ -345,37 +345,6 @@ function renderDashboardPlaceholder() {
   document.getElementById('skeleton-reset-btn')?.addEventListener('click', handleDemoReset);
 }
 
-/** Rendert die aktuell ausgewählte Hauptansicht in #main-content. */
-function renderCurrentView() {
-  const container = document.getElementById('main-content');
-  if (!container || !appState.userData) return;
-
-  const actions = {
-    isSessionActive: (epoch, userId) => isSessionActive(epoch, userId),
-    rerender: () => renderCurrentView(),
-    onDataChanged: () => {
-      updateProfileHeader();
-      updateOverdueBadge();
-      renderCurrentView();
-    },
-    onStartTimerForPlan: (item) => {
-      navigateTo('stopwatch');
-      showToast(
-        `Live-Stoppuhr für „${item.title}“ wird mit PR #4 freigeschaltet.`,
-        'info'
-      );
-    },
-  };
-
-  if (appState.currentView === 'planning6m') {
-    renderSixMonthPlanningView(container, appState, actions);
-  } else if (appState.currentView === 'monthly') {
-    renderMonthlyPlanningView(container, appState, actions);
-  } else {
-    renderSkeletonView();
-  }
-}
-
 /**
  * Zentrale Aktualisierung nach jeder Datenbankänderung: prüft auch, ob die
  * laufende Stoppuhr noch auf ein existierendes Modul zeigt.
@@ -512,8 +481,6 @@ async function enterApp(session) {
   resetTenantState();
   updateProfileHeader();
 
-  appState.session = session;
-  appState.userData = null;
   document.getElementById('auth-view')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.remove('hidden');
   renderLoadingState();
