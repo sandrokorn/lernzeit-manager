@@ -232,12 +232,17 @@ textarea:focus-visible {
   position: relative;
 }
 
-.auth-theme-toggle {
+.btn-icon.auth-theme-toggle {
   position: fixed;
   top: 1rem;
   right: 1rem;
   z-index: 30;
+  width: 2.35rem;
+  height: 2.35rem;
+  flex: 0 0 auto;
+  box-shadow: var(--shadow-sm);
 }
+
 
 .auth-brand {
   background-color: var(--auth-brand-bg);

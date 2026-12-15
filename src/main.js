@@ -1,11 +1,13 @@
 /**
  * Zentraler Einstiegspunkt (Bootstrap) des Lernzeit-Managers (IU · ISEF01).
- * Verdrahtet Session-Verwaltung, Supabase-DataService, Modale, App-Shell
- * sowie die produktiven Fachansichten für 6-Monats- und Monatsplanung (Iteration 2).
+ * Verdrahtet Session-Verwaltung, Supabase-DataService, persistente Stoppuhr,
+ * Modale, App-Shell sowie alle Fachansichten für Planung, Zeiterfassung
+ * und Lernzielverwaltung (Iteration 3).
  */
 import { DEMO_EMAILS, VIEW_META } from './config.js';
 import { AuthService } from './services/authService.js';
 import { DataService } from './services/dataService.js';
+import { StopwatchEngine } from './services/stopwatchEngine.js';
 import { DateUtils } from './utils/dateUtils.js';
 import { SecurityUtils, showToast } from './utils/security.js';
 import { ThemeManager } from './utils/themeManager.js';
@@ -13,6 +15,8 @@ import { Modals } from './components/modals.js';
 import { AuthView } from './views/authView.js';
 import { renderSixMonthPlanningView } from './views/planning6mView.js';
 import { renderMonthlyPlanningView } from './views/monthlyView.js';
+import { renderStopwatchView, syncStopwatchDisplay } from './views/stopwatchView.js';
+import { renderGoalsView } from './views/goalsView.js';
 
 /** Zentraler Laufzeitzustand der Anwendung. */
 const appState = {
@@ -25,6 +29,12 @@ const appState = {
     layout: 'weeks',
     moduleFilter: 'all',
     statusFilter: 'all',
+  },
+  stopwatchTab: 'live',
+  historyModuleFilter: 'all',
+  goalsFilter: {
+    status: 'all',
+    moduleId: 'all',
   },
 };
 
@@ -53,13 +63,94 @@ function isSessionActive(epoch, userId) {
 }
 
 /* =================================================================== */
-/* 1. SHELL-HILFSFUNKTIONEN (SIDEBAR, PROFILKOPF & BADGES)             */
+/* 1. SHELL-HILFSFUNKTIONEN (SIDEBAR, PROFILKOPF, MINI-TIMER & BADGES) */
 /* =================================================================== */
 
 /** Schließt die ausklappbare Navigation auf schmalen Bildschirmen. */
 function closeMobileSidebar() {
   document.getElementById('sidebar')?.classList.remove('is-open');
   document.getElementById('mobile-sidebar-backdrop')?.classList.add('hidden');
+}
+
+/**
+ * Leert mandantenspezifische Zustände, Filter, Badges und DOM-Inhalte beim
+ * Abmelden oder Kontowechsel, damit keine Altdaten stehen bleiben (PR-#2-Fix T02).
+ */
+function resetTenantState() {
+  appState.userData = null;
+  appState.monthlyState.moduleFilter = 'all';
+  appState.monthlyState.statusFilter = 'all';
+  appState.stopwatchTab = 'live';
+  appState.historyModuleFilter = 'all';
+  appState.goalsFilter = { status: 'all', moduleId: 'all' };
+
+  const mainEl = document.getElementById('main-content');
+  if (mainEl) mainEl.replaceChildren();
+
+  const navBadge = document.getElementById('nav-overdue-badge');
+  if (navBadge) {
+    navBadge.textContent = '0';
+    navBadge.classList.add('hidden');
+  }
+
+  document.getElementById('topbar-mini-timer')?.classList.add('hidden');
+  document.getElementById('nav-timer-dot')?.classList.add('hidden');
+  document.getElementById('notif-popover')?.classList.add('hidden');
+  document.getElementById('profile-dropdown')?.classList.add('hidden');
+}
+
+/** Zeigt während des Mandanten-Abrufs einen neutralen Ladezustand an. */
+function renderLoadingState() {
+  const container = document.getElementById('main-content');
+  if (!container) return;
+
+  SecurityUtils.setSafeHtml(
+    container,
+    `
+    <div class="card card-lg">
+      <div class="section-header">
+        <div>
+          <span class="badge badge-primary">Supabase Cloud</span>
+          <h3 class="section-title" style="margin-top:0.5rem;">Mandantendaten werden geladen …</h3>
+          <p class="section-subtitle" style="margin-top:0.25rem;">
+            Module, Planungsmatrix, Stoppuhr und Zeiteinträge werden sicher abgerufen.
+          </p>
+        </div>
+      </div>
+    </div>
+    `
+  );
+}
+
+/** Zeigt bei fehlgeschlagenem Datenabruf einen klaren Fehlerhinweis inkl. Neustart-Button (T01). */
+function renderLoadErrorState(message) {
+  const container = document.getElementById('main-content');
+  if (!container) return;
+
+  SecurityUtils.setSafeHtml(
+    container,
+    `
+    <div class="card card-lg">
+      <div class="section-header">
+        <div>
+          <span class="badge badge-accent">Datenabruf fehlgeschlagen</span>
+          <h3 class="section-title" style="margin-top:0.5rem;">Mandantendaten konnten nicht geladen werden</h3>
+          <p class="section-subtitle" style="margin-top:0.25rem;">
+            ${SecurityUtils.escapeHtml(message)}
+          </p>
+        </div>
+        <button type="button" id="retry-load-btn" class="btn btn-primary btn-sm">
+          <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+          <span>Erneut versuchen</span>
+        </button>
+      </div>
+    </div>
+    `
+  );
+
+  document.getElementById('retry-load-btn')?.addEventListener('click', () => {
+    if (appState.session) enterApp(appState.session);
+  });
 }
 
 /**
@@ -100,12 +191,16 @@ function updateProfileHeader() {
   }
 }
 
-/**
- * Aktualisiert den Zähler überfälliger Lernblöcke in der linken Navigation.
- */
+/** Aktualisiert den Zähler überfälliger Lernblöcke in der linken Navigation. */
 function updateOverdueBadge() {
   const navBadge = document.getElementById('nav-overdue-badge');
-  if (!navBadge || !appState.userData) return;
+  if (!navBadge) return;
+
+  if (!appState.userData) {
+    navBadge.textContent = '0';
+    navBadge.classList.add('hidden');
+    return;
+  }
 
   const today = DateUtils.getTodayISO();
   const overdueCount = (appState.userData.planItems || []).filter(
@@ -120,22 +215,56 @@ function updateOverdueBadge() {
   }
 }
 
+/**
+ * Synchronisiert den Mini-Timer in der Topbar, den Aktivitäts-Punkt in der
+ * Sidebar und die große Stoppuhr-Anzeige in Ansicht 4.
+ * @param {object} swState
+ * @param {number} elapsedMs
+ */
+function updateStopwatchUI(swState, elapsedMs) {
+  const formatted = DateUtils.formatStopwatch(elapsedMs);
+  const active = StopwatchEngine.hasActiveSession();
+
+  const miniBtn = document.getElementById('topbar-mini-timer');
+  const miniDot = document.getElementById('topbar-mini-dot');
+  const navDot = document.getElementById('nav-timer-dot');
+
+  if (active) {
+    miniBtn?.classList.remove('hidden');
+    const timeEl = document.getElementById('topbar-mini-time');
+    if (timeEl) timeEl.textContent = formatted;
+    const mod = appState.userData?.modules.find((m) => m.id === swState.moduleId);
+    const modEl = document.getElementById('topbar-mini-mod');
+    if (modEl) modEl.textContent = mod ? `· ${mod.code || mod.title}` : '';
+    if (miniDot) {
+      miniDot.className = swState.isRunning ? 'dot dot-sm dot-pulse' : 'dot dot-sm';
+      miniDot.style.background = 'var(--accent)';
+    }
+    navDot?.classList.toggle('hidden', !swState.isRunning);
+  } else {
+    miniBtn?.classList.add('hidden');
+    navDot?.classList.add('hidden');
+  }
+
+  syncStopwatchDisplay(swState, elapsedMs);
+}
+
 /* =================================================================== */
-/* 2. ANSICHTSSTEUERUNG & ÜBERGANGSANSICHT FÜR PR #4 / PR #5           */
+/* 2. ANSICHTSSTEUERUNG & ÜBERGANGSANSICHT FÜR PR #5 (DASHBOARD)       */
 /* =================================================================== */
 
 /**
- * Rendert die Übergangsansicht für noch geplante Module (Stoppuhr, Lernziele,
- * Dashboard) inkl. aktueller Live-Zähler aus dem geladenen Mandanten-Datensatz.
+ * Rendert die Übergangsansicht für das Dashboard bis zur Integration von
+ * Chart.js und der Inaktivitätserkennung in PR #5.
  */
-function renderSkeletonView() {
+function renderDashboardPlaceholder() {
   const container = document.getElementById('main-content');
   if (!container || !appState.userData) return;
 
-  const meta = VIEW_META[appState.currentView] || VIEW_META.dashboard;
   const email = appState.session?.user?.email || '';
   const name = appState.userData.fullName || email;
   const { settings, modules, planItems, studyLogs } = appState.userData;
+  const totalLoggedMinutes = studyLogs.reduce((sum, l) => sum + Number(l.minutes || 0), 0);
   const isDemo = DEMO_EMAILS.includes(email.toLowerCase());
 
   SecurityUtils.setSafeHtml(
@@ -171,31 +300,31 @@ function renderSkeletonView() {
 
       <div class="kpi-card">
         <div class="kpi-head">
-          <span class="kpi-label">Erfasste Zeiteinträge</span>
+          <span class="kpi-label">Erfasste Lernzeit</span>
           <div class="kpi-icon"><i class="fa-solid fa-clock" aria-hidden="true"></i></div>
         </div>
-        <p class="kpi-value tabular-nums">${studyLogs.length}</p>
-        <p class="kpi-sub"><span class="badge badge-primary">Supabase Cloud Live</span></p>
+        <p class="kpi-value tabular-nums">${DateUtils.formatHours(totalLoggedMinutes)}</p>
+        <p class="kpi-sub">${studyLogs.length} Buchungen in Supabase</p>
       </div>
     </div>
 
     <div class="card card-lg">
       <div class="section-header">
         <div>
-          <span class="badge badge-accent">Iteration 2 aktiv · FA-01 bis FA-03 produktiv</span>
+          <span class="badge badge-accent">Iteration 3 aktiv · FA-01 bis FA-05 produktiv</span>
           <h3 class="section-title" style="margin-top:0.5rem;">
-            Ansicht „${SecurityUtils.escapeHtml(meta.title)}“ folgt in ${SecurityUtils.escapeHtml(meta.prHint)}
+            Dashboard-Diagramme &amp; Inaktivitätswarnungen folgen in PR #5
           </h3>
           <p class="section-subtitle" style="margin-top:0.25rem;">
-            Die 6-Monats-Planung und Monats-Detailplanung arbeiten bereits live gegen Supabase PostgreSQL.
+            Planung, reload-feste Stoppuhr, Nachbuchung, Lern-Log und Lernzielverwaltung arbeiten live gegen Supabase PostgreSQL.
           </p>
         </div>
         <div class="filter-group">
-          <button type="button" id="skeleton-to-6m-btn" class="btn btn-primary btn-sm">
-            Zur 6-Monats-Planung
+          <button type="button" id="skeleton-to-stopwatch-btn" class="btn btn-primary btn-sm">
+            Zur Stoppuhr
           </button>
-          <button type="button" id="skeleton-to-monthly-btn" class="btn btn-secondary btn-sm">
-            Zur Monatsplanung
+          <button type="button" id="skeleton-to-goals-btn" class="btn btn-secondary btn-sm">
+            Zu den Lernzielen
           </button>
           ${
             isDemo
@@ -211,10 +340,31 @@ function renderSkeletonView() {
   `
   );
 
-  document.getElementById('skeleton-to-6m-btn')?.addEventListener('click', () => navigateTo('planning6m'));
-  document.getElementById('skeleton-to-monthly-btn')?.addEventListener('click', () => navigateTo('monthly'));
+  document.getElementById('skeleton-to-stopwatch-btn')?.addEventListener('click', () => navigateTo('stopwatch'));
+  document.getElementById('skeleton-to-goals-btn')?.addEventListener('click', () => navigateTo('goals'));
   document.getElementById('skeleton-reset-btn')?.addEventListener('click', handleDemoReset);
 }
+
+/**
+ * Zentrale Aktualisierung nach jeder Datenbankänderung: prüft auch, ob die
+ * laufende Stoppuhr noch auf ein existierendes Modul zeigt.
+ */
+function handleDataUpdated() {
+  if (appState.userData) {
+    const stoppedTimer = StopwatchEngine.syncWithModules(
+      appState.userData.modules,
+      appState.userData.planItems
+    );
+    if (stoppedTimer) {
+      showToast('Aktive Stoppuhr wurde beendet, da das zugehörige Modul gelöscht wurde.', 'info');
+    }
+  }
+  updateProfileHeader();
+  updateOverdueBadge();
+  renderCurrentView();
+  updateStopwatchUI(StopwatchEngine.state, StopwatchEngine.getElapsedMs());
+}
+
 
 /** Rendert die aktuell ausgewählte Hauptansicht in #main-content. */
 function renderCurrentView() {
@@ -224,17 +374,12 @@ function renderCurrentView() {
   const actions = {
     isSessionActive: (epoch, userId) => isSessionActive(epoch, userId),
     rerender: () => renderCurrentView(),
-    onDataChanged: () => {
-      updateProfileHeader();
-      updateOverdueBadge();
-      renderCurrentView();
-    },
+    onDataChanged: () => handleDataUpdated(),
     onStartTimerForPlan: (item) => {
+      StopwatchEngine.start(item.moduleId, item.id);
+      appState.stopwatchTab = 'live';
       navigateTo('stopwatch');
-      showToast(
-        `Live-Stoppuhr für „${item.title}“ wird mit PR #4 freigeschaltet.`,
-        'info'
-      );
+      showToast(`Stoppuhr für „${item.title}“ gestartet.`, 'success');
     },
   };
 
@@ -242,8 +387,12 @@ function renderCurrentView() {
     renderSixMonthPlanningView(container, appState, actions);
   } else if (appState.currentView === 'monthly') {
     renderMonthlyPlanningView(container, appState, actions);
+  } else if (appState.currentView === 'stopwatch') {
+    renderStopwatchView(container, appState, actions);
+  } else if (appState.currentView === 'goals') {
+    renderGoalsView(container, appState, actions);
   } else {
-    renderSkeletonView();
+    renderDashboardPlaceholder();
   }
 }
 
@@ -264,11 +413,12 @@ function navigateTo(view) {
   });
 
   renderCurrentView();
+  updateStopwatchUI(StopwatchEngine.state, StopwatchEngine.getElapsedMs());
 }
 
 /**
  * Setzt die Daten des angemeldeten Demo-Accounts über die geschützte Datenbank-RPC
- * tagesaktuell zurück und lädt anschließend alle Tabellen neu.
+ * tagesaktuell zurück und lädt anschließend Daten sowie Timer-Zustand neu.
  */
 async function handleDemoReset() {
   const userId = appState.session?.user?.id;
@@ -286,13 +436,14 @@ async function handleDemoReset() {
     const res = await AuthService.resetMyDemoData();
     if (!isSessionActive(epoch, userId)) return;
 
-    const freshData = await DataService.getUserData(userId);
+    const [freshData] = await Promise.all([
+      DataService.getUserData(userId),
+      StopwatchEngine.load(userId),
+    ]);
     if (!isSessionActive(epoch, userId)) return;
 
     appState.userData = freshData;
-    updateProfileHeader();
-    updateOverdueBadge();
-    renderCurrentView();
+    handleDataUpdated();
     showToast(res?.message || 'Demo-Daten wurden wiederhergestellt.', 'success');
   } catch (err) {
     if (!isSessionActive(epoch, userId)) return;
@@ -304,21 +455,20 @@ async function handleDemoReset() {
 /* 3. SESSION-WECHSEL & SHELL-EVENTS                                   */
 /* =================================================================== */
 
-/** Blendet die geschützte App-Shell aus, invalidiert laufende Requests und kehrt zum Login zurück. */
+/** Blendet die geschützte App-Shell aus, invalidiert laufende Requests und löst den Timer-Takt. */
 function showAuthScreen() {
   bumpSessionEpoch();
+  StopwatchEngine.detach();
   appState.session = null;
-  appState.userData = null;
-  document.getElementById('main-content')?.replaceChildren();
-  document.getElementById('nav-overdue-badge')?.classList.add('hidden');
+  resetTenantState();
   document.getElementById('app-shell')?.classList.add('hidden');
   document.getElementById('auth-view')?.classList.remove('hidden');
 }
 
 /**
- * Lädt nach erfolgreichem Login den vollständigen Mandanten-Datenbestand aus
- * Supabase und öffnet die Anwendung. Verspätete Antworten vorheriger Konten
- * werden über die Session-Generation verworfen (PR2-T02).
+ * Lädt nach erfolgreichem Login den Mandanten-Datenbestand und einen ggf.
+ * laufenden serverseitigen Timer aus Supabase und öffnet die Anwendung.
+ * Verspätete Antworten vorheriger Konten werden über sessionEpoch verworfen (PR2-T02).
  * @param {object|null} session - Aktive Supabase-Session.
  */
 async function enterApp(session) {
@@ -330,18 +480,25 @@ async function enterApp(session) {
   const userId = session.user.id;
   const epoch = bumpSessionEpoch();
 
+  StopwatchEngine.detach();
   appState.session = session;
-  appState.userData = null;
-  document.getElementById('auth-view')?.classList.add('hidden');
-  document.getElementById('app-shell')?.classList.remove('hidden');
+  resetTenantState();
   updateProfileHeader();
 
+  document.getElementById('auth-view')?.classList.add('hidden');
+  document.getElementById('app-shell')?.classList.remove('hidden');
+  renderLoadingState();
+
   try {
-    const loadedData = await DataService.getUserData(userId);
+    const [userData] = await Promise.all([
+      DataService.getUserData(userId),
+      StopwatchEngine.load(userId),
+    ]);
     if (!isSessionActive(epoch, userId)) return;
 
-    appState.userData = loadedData;
-    const months = DateUtils.generatePlanningMonths(appState.userData.settings.planningStartMonth);
+    appState.userData = userData;
+
+    const months = DateUtils.generatePlanningMonths(userData.settings.planningStartMonth);
     const todayMonth = DateUtils.getCurrentMonthKey();
     appState.monthlyState.selectedMonth = months.some((m) => m.key === todayMonth)
       ? todayMonth
@@ -349,7 +506,9 @@ async function enterApp(session) {
   } catch (err) {
     if (!isSessionActive(epoch, userId)) return;
     console.error('Fehler beim Laden der Mandantendaten:', err);
-    showToast(err.message || 'Mandantendaten konnten nicht geladen werden.', 'error');
+    const msg = err.message || 'Mandantendaten konnten nicht geladen werden.';
+    showToast(msg, 'error');
+    renderLoadErrorState(msg);
     return;
   }
 
@@ -361,7 +520,7 @@ async function enterApp(session) {
 
 /**
  * Bindet alle statischen Klick-Events der App-Shell (Navigation, Theme-Switch,
- * Schnellzugriffe, Popover, Profilmenü und Abmeldung).
+ * Schnellzugriffe, Mini-Timer, Popover, Profilmenü und Abmeldung).
  */
 function bindShellEvents() {
   document.querySelectorAll('.theme-toggle-btn').forEach((btn) => {
@@ -380,11 +539,22 @@ function bindShellEvents() {
   document.getElementById('close-mobile-sidebar')?.addEventListener('click', closeMobileSidebar);
   document.getElementById('mobile-sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
 
-  // Schnellzugriffe in der Topbar (QA-02)
+  // Globale Schnellzugriffe in der Topbar (QA-02: max. 1–2 Klicks)
   document.getElementById('quick-start-stopwatch')?.addEventListener('click', () => {
+    if (!StopwatchEngine.state.isRunning && appState.userData?.modules.length > 0) {
+      const mId = StopwatchEngine.state.moduleId || appState.userData.modules[0].id;
+      StopwatchEngine.start(mId, StopwatchEngine.state.planItemId || '');
+      showToast('Stoppuhr direkt gestartet.', 'success');
+    }
+    appState.stopwatchTab = 'live';
     navigateTo('stopwatch');
-    showToast('Die Live-Stoppuhr (FA-04) wird in PR #4 aktiviert.', 'info');
   });
+
+  document.getElementById('topbar-mini-timer')?.addEventListener('click', () => {
+    appState.stopwatchTab = 'live';
+    navigateTo('stopwatch');
+  });
+
   document.getElementById('quick-add-module')?.addEventListener('click', () => {
     Modals.openModuleModal();
   });
@@ -440,6 +610,7 @@ function bindShellEvents() {
   document.getElementById('profile-logout-btn')?.addEventListener('click', async () => {
     profDrop?.classList.add('hidden');
     bumpSessionEpoch();
+    StopwatchEngine.detach();
     try {
       await AuthService.signOut();
       showAuthScreen();
@@ -455,8 +626,8 @@ function bindShellEvents() {
 /* =================================================================== */
 
 /**
- * Initialisiert Theme, Modale, Shell, AuthView und prüft beim Laden auf eine
- * bestehende Supabase-Session.
+ * Initialisiert Theme, Modale, Stoppuhr-Observer, Shell sowie AuthView und
+ * prüft beim Laden auf eine bestehende Supabase-Session.
  */
 async function bootstrap() {
   ThemeManager.init();
@@ -475,10 +646,12 @@ async function bootstrap() {
       }
     },
     onDataMutated: () => {
-      updateProfileHeader();
-      updateOverdueBadge();
-      renderCurrentView();
+      handleDataUpdated();
     },
+  });
+
+  StopwatchEngine.subscribe((swState, elapsedMs) => {
+    updateStopwatchUI(swState, elapsedMs);
   });
 
   bindShellEvents();
