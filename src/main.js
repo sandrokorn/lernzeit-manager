@@ -351,7 +351,10 @@ function renderDashboardPlaceholder() {
  */
 function handleDataUpdated() {
   if (appState.userData) {
-    const stoppedTimer = StopwatchEngine.syncWithModules(appState.userData.modules);
+    const stoppedTimer = StopwatchEngine.syncWithModules(
+      appState.userData.modules,
+      appState.userData.planItems
+    );
     if (stoppedTimer) {
       showToast('Aktive Stoppuhr wurde beendet, da das zugehörige Modul gelöscht wurde.', 'info');
     }
@@ -361,6 +364,7 @@ function handleDataUpdated() {
   renderCurrentView();
   updateStopwatchUI(StopwatchEngine.state, StopwatchEngine.getElapsedMs());
 }
+
 
 /** Rendert die aktuell ausgewählte Hauptansicht in #main-content. */
 function renderCurrentView() {

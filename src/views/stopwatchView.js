@@ -386,15 +386,23 @@ export function renderStopwatchView(container, appState, actions) {
     const wasRoundedUp = elapsedMs < 60000;
     const minutes = Math.max(1, Math.round(elapsedMs / 60000));
     const mId = StopwatchEngine.state.moduleId || modSel?.value || appState.userData?.modules[0]?.id;
+    const moduleExists = (appState.userData?.modules || []).some((m) => m.id === mId);
 
-    if (!mId) {
-      showToast('Bitte wählen Sie ein Studienmodul aus.', 'error');
+    if (!mId || !moduleExists) {
+      await StopwatchEngine.discard();
+      actions.onDataChanged();
+      showToast('Das zugehörige Studienmodul existiert nicht mehr. Die Stoppuhr wurde beendet.', 'warning');
       return;
     }
 
-    const planItemId = StopwatchEngine.state.planItemId || planSel?.value || null;
+    const rawPlanId = StopwatchEngine.state.planItemId || planSel?.value || null;
+    const planExists = Boolean(
+      rawPlanId &&
+        (appState.userData?.planItems || []).some((p) => p.id === rawPlanId && p.moduleId === mId)
+    );
+    const planItemId = planExists ? rawPlanId : null;
     const note = (StopwatchEngine.state.note || noteIn?.value || '').trim();
-    const markDone = Boolean(document.getElementById('sw-mark-plan-done')?.checked);
+    const markDone = Boolean(planItemId && document.getElementById('sw-mark-plan-done')?.checked);
 
     try {
       bookBtn.disabled = true;

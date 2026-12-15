@@ -438,6 +438,45 @@
     </div>
   </div>
 
+  <!-- Modal: Lernzeit-Buchung bearbeiten (FA-04) -->
+  <div id="log-edit-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="log-edit-modal-title" data-modal-backdrop="log-edit-modal">
+    <div class="modal-box is-md">
+      <div class="modal-header">
+        <h3 id="log-edit-modal-title" class="modal-title">Lernzeit-Buchung bearbeiten</h3>
+        <button type="button" class="close-modal btn-icon-plain" data-close="log-edit-modal" aria-label="Dialog schließen">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+      <form id="log-edit-form" class="form-stack" novalidate>
+        <input type="hidden" id="edit-log-id">
+        <div>
+          <label for="edit-log-module" class="form-label">Studienmodul *</label>
+          <select id="edit-log-module" class="form-input" required></select>
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label for="edit-log-date" class="form-label">Datum (max. heute) *</label>
+            <input type="date" id="edit-log-date" class="form-input" required>
+          </div>
+          <div>
+            <label for="edit-log-minutes" class="form-label">Dauer (Minuten) *</label>
+            <input type="number" id="edit-log-minutes" class="form-input tabular-nums" min="1" max="1440" step="1" required>
+          </div>
+        </div>
+        <div>
+          <label for="edit-log-note" class="form-label">Notiz / Lerninhalt</label>
+          <input type="text" id="edit-log-note" class="form-input" maxlength="200" placeholder="z. B. Skript Lektion 3 gelesen">
+        </div>
+        <p id="edit-log-error" class="form-error hidden" role="alert"></p>
+        <div class="modal-footer">
+          <button type="button" class="close-modal btn btn-secondary" data-close="log-edit-modal">Abbrechen</button>
+          <button type="submit" class="btn btn-primary">Änderungen speichern</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+
   <!-- Modal 3: Einstellungen (FA-02 & FA-07) -->
   <div id="settings-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" data-modal-backdrop="settings-modal">
     <div class="modal-box is-md">

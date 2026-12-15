@@ -157,12 +157,13 @@ export const StopwatchEngine = {
     this.persist();
   },
 
-  /**
+    /**
    * Verwirft die aktuelle Messung, setzt die Anzeige auf 00:00:00 zurück und
    * entfernt den Eintrag aus public.active_timers.
    * @returns {Promise<void>}
    */
   async discard() {
+    this.loadEpoch += 1;
     this.stopTick();
     this._clearPendingPersist();
     const uid = this.userId;
@@ -179,21 +180,39 @@ export const StopwatchEngine = {
   },
 
   /**
-   * Prüft nach dem Löschen von Modulen, ob das aktuell im Timer gewählte Modul noch existiert,
-   * und setzt den Timer andernfalls sauber zurück.
+   * Prüft nach Änderungen an Modulen oder Lerneinheiten, ob das im Timer gewählte
+   * Modul (und ein optionales Zwischenziel) noch existieren.
    * @param {Array<{ id: string }>} currentModules
+   * @param {Array<{ id: string, moduleId: string }>|null} [currentPlanItems=null]
    * @returns {boolean} true, falls eine aktive Messung wegen eines gelöschten Moduls beendet wurde.
    */
-  syncWithModules(currentModules) {
-    if (!this.state.moduleId) return false;
-    const stillExists = (currentModules || []).some((m) => m.id === this.state.moduleId);
-    if (!stillExists) {
+  syncWithModules(currentModules, currentPlanItems = null) {
+    const modules = currentModules || [];
+    const hasModule = Boolean(this.state.moduleId) && modules.some((m) => m.id === this.state.moduleId);
+
+    if ((this.state.moduleId || this.hasActiveSession()) && !hasModule) {
       const wasActive = this.hasActiveSession();
       this.discard();
       return wasActive;
     }
+
+    if (
+      this.state.planItemId &&
+      Array.isArray(currentPlanItems) &&
+      !currentPlanItems.some(
+        (p) => p.id === this.state.planItemId && p.moduleId === this.state.moduleId
+      )
+    ) {
+      this.state.planItemId = '';
+      if (this.hasActiveSession()) {
+        this.persist();
+      }
+      this.notify();
+    }
+
     return false;
   },
+
 
   /**
    * Schreibt den aktuellen Timer-Zustand asynchron in Supabase (public.active_timers).
