@@ -1,17 +1,17 @@
 /**
  * Mandantengetrennte Datenzugriffsschicht (Repository-Pattern) gegen Supabase PostgreSQL.
- * Kapselt alle Lese- und Schreiboperationen für Profile, Module (FA-01),
- * 6-Monats-Grobplanung (FA-02), Monats-Lerneinheiten (FA-03) und Einstellungen.
- * Alle Abfragen unterliegen serverseitig den RLS-Policies (QA-04).
+ * Kapselt alle Lese- und Schreiboperationen für Profile, Module (FA-01 / FA-05),
+ * 6-Monats-Grobplanung (FA-02), Monats-Lerneinheiten (FA-03), Lernzeit-Buchungen (FA-04)
+ * sowie die serverseitige Stoppuhr-Persistenz (QA-03). Alle Abfragen unterliegen RLS (QA-04).
  */
 import { supabase } from './supabaseClient.js';
 import { EXAM_TYPES, LIMITS, LOG_SOURCES, MODULE_STATUSES } from '../config.js';
 import { DateUtils } from '../utils/dateUtils.js';
 import { SecurityUtils } from '../utils/security.js';
 
-/**
- * Prüft vor jeder Abfrage, ob der Supabase-Client initialisiert ist.
- */
+const MAX_TIMER_ACCUMULATED_MS = 86400000;
+
+/** Prüft vor jeder Abfrage, ob der Supabase-Client initialisiert ist. */
 function ensureClient() {
   if (!supabase) {
     throw new Error('Keine Verbindung zu Supabase konfiguriert.');
@@ -133,6 +133,10 @@ function buildUserData({ profile, modules, monthlyTargets, studyBlocks, studySes
 }
 
 export const DataService = {
+  /* =================================================================== */
+  /* 1. MANDANTEN-DATEN LADEN & EINSTELLUNGEN                            */
+  /* =================================================================== */
+
   /**
    * Lädt den kompletten, durch RLS isolierten Datenbestand des angemeldeten Mandanten
    * parallel aus allen fünf Kerntabellen.
@@ -142,13 +146,14 @@ export const DataService = {
   async getUserData(userId) {
     ensureClient();
 
-    const [profileRes, modulesRes, targetsRes, blocksRes, sessionsRes] = await Promise.all([
+        const [profileRes, modulesRes, targetsRes, blocksRes, sessionsRes] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
       supabase.from('modules').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
       supabase.from('monthly_targets').select('*').eq('user_id', userId),
       supabase.from('study_blocks').select('*').eq('user_id', userId).order('scheduled_date', { ascending: true }),
       supabase.from('study_sessions').select('*').eq('user_id', userId).order('session_date', { ascending: false }),
     ]);
+
 
     const firstError =
       profileRes.error ||
@@ -171,10 +176,52 @@ export const DataService = {
   },
 
   /**
+   * Speichert Monatskapazität (FA-02) und Inaktivitäts-Schwellwert (FA-07) in public.profiles.
+   * @param {string} userId
+   * @param {{ monthlyCapacityHours?: number, inactivityThresholdDays?: number }} updates
+   * @returns {Promise<object>}
+   */
+  async updateSettings(userId, updates) {
+    ensureClient();
+    const patch = { updated_at: new Date().toISOString() };
+
+    if (updates.monthlyCapacityHours !== undefined) {
+      patch.monthly_capacity_hours = Math.round(
+        SecurityUtils.sanitizeNumber(
+          updates.monthlyCapacityHours,
+          40,
+          LIMITS.MIN_CAPACITY,
+          LIMITS.MAX_CAPACITY
+        )
+      );
+    }
+    if (updates.inactivityThresholdDays !== undefined) {
+      patch.inactivity_threshold_days = Math.round(
+        SecurityUtils.sanitizeNumber(
+          updates.inactivityThresholdDays,
+          3,
+          LIMITS.MIN_THRESHOLD,
+          LIMITS.MAX_THRESHOLD
+        )
+      );
+    }
+
+    const { error } = await supabase.from('profiles').update(patch).eq('id', userId);
+    if (error) {
+      throw toUserError(error, 'Einstellungen konnten nicht gespeichert werden.');
+    }
+    return this.getUserData(userId);
+  },
+
+  /* =================================================================== */
+  /* 2. STUDIENMODULE & 6-MONATS-GROBPLANUNG (FA-01, FA-02, FA-05)       */
+  /* =================================================================== */
+
+  /**
    * Legt ein neues 6-Monats-Lernziel an oder aktualisiert ein bestehendes Modul (FA-01).
    * @param {string} userId
    * @param {object} payload
-   * @returns {Promise<object>} Aktualisierter Mandanten-Datenbestand.
+   * @returns {Promise<object>}
    */
   async saveModule(userId, payload) {
     ensureClient();
@@ -209,8 +256,32 @@ export const DataService = {
   },
 
   /**
+   * Aktualisiert den Abschlussstatus eines Studienmoduls inkl. Datumsstempel (FA-05).
+   * @param {string} userId
+   * @param {string} moduleId
+   * @param {'open'|'in_progress'|'done'} status
+   * @returns {Promise<object>}
+   */
+  async updateModuleStatus(userId, moduleId, status) {
+    ensureClient();
+    const safeStatus = MODULE_STATUSES.includes(status) ? status : 'open';
+    const completedAt = safeStatus === 'done' ? DateUtils.getTodayISO() : null;
+
+    const { error } = await supabase
+      .from('modules')
+      .update({ status: safeStatus, completed_at: completedAt })
+      .eq('id', moduleId)
+      .eq('user_id', userId);
+
+    if (error) {
+      throw toUserError(error, 'Modulstatus konnte nicht aktualisiert werden.');
+    }
+    return this.getUserData(userId);
+  },
+
+  /**
    * Entfernt ein Modul aus der Datenbank. Durch ON DELETE CASCADE im Schema werden
-   * zugehörige Grobplanungsziele, Lerneinheiten und Lernzeiten konsistent mitgelöscht.
+   * zugehörige Grobplanungsziele, Lerneinheiten, Lernzeiten und aktive Timer mitgelöscht.
    * @param {string} userId
    * @param {string} moduleId
    * @returns {Promise<object>}
@@ -233,7 +304,7 @@ export const DataService = {
    * Speichert eine einzelne Stundenzelle der 6-Monats-Grobplanungsmatrix per Upsert (FA-02).
    * @param {string} userId
    * @param {string} moduleId
-   * @param {string} monthKey - Format 'JJJJ-MM'.
+   * @param {string} monthKey
    * @param {number} hours
    * @returns {Promise<object>}
    */
@@ -260,11 +331,10 @@ export const DataService = {
   },
 
   /**
-   * Verteilt den Ziel-Workload eines Moduls gleichmäßig auf alle Monate bis zum Zieltermin
-   * und schreibt alle 6 Monatswerte gebündelt in einem Upsert in die Datenbank (FA-02).
+   * Verteilt den Ziel-Workload eines Moduls gleichmäßig bis zum Zieltermin (FA-02).
    * @param {string} userId
-   * @param {object} mod - Modul-Objekt mit id, targetHours und dueDate.
-   * @param {string} planningStartMonth - Startmonat 'JJJJ-MM'.
+   * @param {object} mod
+   * @param {string} planningStartMonth
    * @returns {Promise<object>}
    */
   async autoDistributeModule(userId, mod, planningStartMonth) {
@@ -300,6 +370,10 @@ export const DataService = {
     }
     return this.getUserData(userId);
   },
+
+  /* =================================================================== */
+  /* 3. MONATS-DETAILPLANUNG & ZWISCHENZIELE (FA-03 / FA-05)             */
+  /* =================================================================== */
 
   /**
    * Legt eine geplante Lerneinheit / ein Zwischenziel an oder aktualisiert es (FA-03).
@@ -385,41 +459,193 @@ export const DataService = {
     return this.getUserData(userId);
   },
 
+  /* =================================================================== */
+  /* 4. LERNZEIT-BUCHUNGEN & LERN-LOG (FA-04)                            */
+  /* =================================================================== */
+
   /**
-   * Speichert Monatskapazität (FA-02) und Inaktivitäts-Schwellwert (FA-07) in public.profiles.
+   * Bucht eine neue Lernzeit (Stoppuhr oder manuell) in public.study_sessions
+   * und hakt auf Wunsch das zugeordnete Zwischenziel direkt mit ab (FA-04).
    * @param {string} userId
-   * @param {{ monthlyCapacityHours?: number, inactivityThresholdDays?: number }} updates
+   * @param {{ moduleId: string, planItemId?: string|null, date: string, minutes: number, note?: string, source?: 'stopwatch'|'manual' }} payload
+   * @param {boolean} [markPlanDone=false]
    * @returns {Promise<object>}
    */
-  async updateSettings(userId, updates) {
+  async addStudyLog(userId, payload, markPlanDone = false) {
     ensureClient();
-    const patch = { updated_at: new Date().toISOString() };
-
-    if (updates.monthlyCapacityHours !== undefined) {
-      patch.monthly_capacity_hours = Math.round(
+    const row = {
+      user_id: userId,
+      module_id: payload.moduleId,
+      block_id: payload.planItemId || null,
+      session_date: payload.date,
+      duration_minutes: Math.round(
         SecurityUtils.sanitizeNumber(
-          updates.monthlyCapacityHours,
-          40,
-          LIMITS.MIN_CAPACITY,
-          LIMITS.MAX_CAPACITY
+          payload.minutes,
+          1,
+          LIMITS.MIN_LOG_MINUTES,
+          LIMITS.MAX_LOG_MINUTES
         )
-      );
-    }
-    if (updates.inactivityThresholdDays !== undefined) {
-      patch.inactivity_threshold_days = Math.round(
-        SecurityUtils.sanitizeNumber(
-          updates.inactivityThresholdDays,
-          3,
-          LIMITS.MIN_THRESHOLD,
-          LIMITS.MAX_THRESHOLD
-        )
-      );
-    }
+      ),
+      note: String(payload.note || '').trim().slice(0, 200),
+      source: payload.source === 'stopwatch' ? 'stopwatch' : 'manual',
+    };
 
-    const { error } = await supabase.from('profiles').update(patch).eq('id', userId);
+    const { error } = await supabase.from('study_sessions').insert(row);
     if (error) {
-      throw toUserError(error, 'Einstellungen konnten nicht gespeichert werden.');
+      throw toUserError(error, 'Lernzeit konnte nicht verbucht werden.');
+    }
+
+    if (markPlanDone && payload.planItemId) {
+      const { error: blockError } = await supabase
+        .from('study_blocks')
+        .update({ status: 'done', completed_at: DateUtils.getTodayISO() })
+        .eq('id', payload.planItemId)
+        .eq('user_id', userId);
+
+      if (blockError) {
+        console.warn('Zwischenziel konnte beim Buchen nicht automatisch abgehakt werden:', blockError);
+      }
+    }
+
+    return this.getUserData(userId);
+  },
+
+  /**
+   * Aktualisiert eine bestehende Lernzeit-Buchung im Lern-Log (FA-04).
+   * @param {string} userId
+   * @param {string} logId
+   * @param {{ moduleId: string, date: string, minutes: number, note?: string }} updates
+   * @returns {Promise<object>}
+   */
+  async updateStudyLog(userId, logId, updates) {
+    ensureClient();
+    const row = {
+      module_id: updates.moduleId,
+      session_date: updates.date,
+      duration_minutes: Math.round(
+        SecurityUtils.sanitizeNumber(
+          updates.minutes,
+          1,
+          LIMITS.MIN_LOG_MINUTES,
+          LIMITS.MAX_LOG_MINUTES
+        )
+      ),
+      note: String(updates.note || '').trim().slice(0, 200),
+    };
+
+    const { error } = await supabase
+      .from('study_sessions')
+      .update(row)
+      .eq('id', logId)
+      .eq('user_id', userId);
+
+    if (error) {
+      throw toUserError(error, 'Lernzeit-Buchung konnte nicht aktualisiert werden.');
     }
     return this.getUserData(userId);
+  },
+
+  /**
+   * Entfernt eine Lernzeit-Buchung aus dem Lern-Log.
+   * @param {string} userId
+   * @param {string} logId
+   * @returns {Promise<object>}
+   */
+  async deleteStudyLog(userId, logId) {
+    ensureClient();
+    const { error } = await supabase
+      .from('study_sessions')
+      .delete()
+      .eq('id', logId)
+      .eq('user_id', userId);
+
+    if (error) {
+      throw toUserError(error, 'Lernzeit-Buchung konnte nicht gelöscht werden.');
+    }
+    return this.getUserData(userId);
+  },
+
+  /* =================================================================== */
+  /* 5. SERVERSEITIGE STOPPUHR-PERSISTENZ (ACTIVE_TIMERS – QA-03)        */
+  /* =================================================================== */
+
+  /**
+   * Lädt einen ggf. laufenden oder pausierten Timer des Mandanten aus public.active_timers.
+   * @param {string} userId
+   * @returns {Promise<object|null>}
+   */
+  async getActiveTimer(userId) {
+    ensureClient();
+    const { data, error } = await supabase
+      .from('active_timers')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (error) {
+      throw toUserError(error, 'Aktiver Stoppuhr-Zustand konnte nicht geladen werden.');
+    }
+    if (!data) return null;
+
+    return {
+      isRunning: Boolean(data.is_running),
+      startTime: data.started_at ? new Date(data.started_at).getTime() : null,
+      accumulatedMs: Math.round(
+        SecurityUtils.sanitizeNumber(data.accumulated_ms, 0, 0, MAX_TIMER_ACCUMULATED_MS)
+      ),
+      moduleId: data.module_id || '',
+      planItemId: data.block_id || '',
+      note: String(data.note || '').slice(0, 200),
+    };
+  },
+
+  /**
+   * Sichert den laufenden oder pausierten Stoppuhr-Zustand per Upsert in Supabase,
+   * damit die Zeitmessung auch nach Browser-Reload oder Gerätewechsel erhalten bleibt.
+   * @param {string} userId
+   * @param {object} state
+   * @returns {Promise<void>}
+   */
+  async saveActiveTimer(userId, state) {
+    ensureClient();
+    const clampedMs = Math.round(
+      SecurityUtils.sanitizeNumber(state.accumulatedMs, 0, 0, MAX_TIMER_ACCUMULATED_MS)
+    );
+
+    const row = {
+      user_id: userId,
+      module_id: state.moduleId || null,
+      block_id: state.planItemId || null,
+      is_running: Boolean(state.isRunning),
+      started_at: state.isRunning && state.startTime ? new Date(state.startTime).toISOString() : null,
+      accumulated_ms: clampedMs,
+      note: String(state.note || '').slice(0, 200),
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error } = await supabase
+      .from('active_timers')
+      .upsert(row, { onConflict: 'user_id' });
+
+    if (error) {
+      throw toUserError(error, 'Stoppuhr-Zustand konnte nicht serverseitig gesichert werden.');
+    }
+  },
+
+  /**
+   * Entfernt den gespeicherten Stoppuhr-Eintrag nach dem Verbuchen oder Verwerfen.
+   * @param {string} userId
+   * @returns {Promise<void>}
+   */
+  async clearActiveTimer(userId) {
+    ensureClient();
+    const { error } = await supabase
+      .from('active_timers')
+      .delete()
+      .eq('user_id', userId);
+
+    if (error) {
+      throw toUserError(error, 'Aktiver Stoppuhr-Zustand konnte nicht zurückgesetzt werden.');
+    }
   },
 };

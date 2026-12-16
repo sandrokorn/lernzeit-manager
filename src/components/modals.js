@@ -1,14 +1,15 @@
 /**
  * Zentrale Verwaltung der barrierefreien Dialoge (Modale) des Lernzeit-Managers.
- * Steuert in PR #3 das Modul-Modal (FA-01), das Lerneinheit-Modal (FA-03),
- * das Einstellungs-Modal (FA-02 / FA-07) sowie den Promise-Bestätigungsdialog.
+ * Steuert das Modul-Modal (FA-01), das Lerneinheit-Modal (FA-03), das
+ * Buchungs-Bearbeitungsmodal (FA-04), das Einstellungs-Modal (FA-02 / FA-07)
+ * sowie den Promise-Bestätigungsdialog.
  */
 import { LIMITS, MODULE_COLORS } from '../config.js';
 import { DataService } from '../services/dataService.js';
 import { DateUtils } from '../utils/dateUtils.js';
 import { SecurityUtils, showToast } from '../utils/security.js';
 
-const FORM_MODAL_IDS = ['module-modal', 'plan-item-modal', 'settings-modal'];
+const FORM_MODAL_IDS = ['module-modal', 'plan-item-modal', 'log-edit-modal', 'settings-modal'];
 
 /** @type {((accepted: boolean) => void)|null} */
 let activeConfirmResolve = null;
@@ -23,7 +24,7 @@ let lastFocusedElement = null;
  *   getUserData: () => object|null,
  *   setUserData: (data: object) => void,
  *   onPlanItemSaved: (dateISO: string) => void,
- *   onDataMutated: () => void,
+ *   onDataMutated: (opts?: { resetReadAlerts?: boolean }) => void,
  * }}
  */
 let modalContext = {
@@ -35,6 +36,7 @@ let modalContext = {
   onPlanItemSaved: () => {},
   onDataMutated: () => {},
 };
+
 
 /**
  * Zeigt eine Inline-Fehlermeldung innerhalb eines Modal-Formulars an.
@@ -258,6 +260,34 @@ export const Modals = {
     showModal('plan-item-modal');
   },
 
+  /**
+   * Öffnet das Bearbeitungsmodal für einen bestehenden Lern-Log-Eintrag (FA-04).
+   * Sperrt zukünftige Buchungstage direkt im Datumsfeld.
+   * @param {string} logId
+   */
+  openLogEditModal(logId) {
+    const userData = modalContext.getUserData();
+    if (!userData) return;
+
+    const log = userData.studyLogs.find((l) => l.id === logId);
+    if (!log) return;
+
+    document.getElementById('edit-log-error')?.classList.add('hidden');
+    const modSel = document.getElementById('edit-log-module');
+    populateModuleSelect(modSel, userData.modules);
+
+    const dateInput = document.getElementById('edit-log-date');
+    dateInput.max = DateUtils.getTodayISO();
+
+    document.getElementById('edit-log-id').value = log.id;
+    modSel.value = log.moduleId;
+    dateInput.value = log.date;
+    document.getElementById('edit-log-minutes').value = String(log.minutes);
+    document.getElementById('edit-log-note').value = log.note || '';
+
+    showModal('log-edit-modal');
+  },
+
   /** Öffnet das Einstellungsmodal für Monatskapazität und Inaktivitäts-Schwellwert. */
   openSettingsModal() {
     const userData = modalContext.getUserData();
@@ -288,10 +318,10 @@ export const Modals = {
   },
 
   /**
-   * Registriert die Submit-Handler aller drei Formular-Modale gegen den Supabase-DataService.
+   * Registriert die Submit-Handler aller vier Formular-Modale gegen den Supabase-DataService.
    * @private
    */
-  _bindFormSubmits() {
+    _bindFormSubmits() {
     // 1. Studienmodul anlegen oder bearbeiten (FA-01)
     document.getElementById('module-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -359,7 +389,7 @@ export const Modals = {
       }
     });
 
-    // 2. Geplante Lerneinheit / Zwischenziel speichern (FA-03)
+    // 2. Geplante Lerneinheit / Zwischenziel speichern (FA-03 / FA-05)
     document.getElementById('plan-item-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const userId = modalContext.getUserId();
@@ -376,7 +406,9 @@ export const Modals = {
       const isMilestone = document.getElementById('plan-is-milestone').checked;
 
       if (!moduleId) return showInlineError(errEl, 'Bitte wählen Sie ein Studienmodul.');
-      if (title.length < 2) return showInlineError(errEl, 'Bitte geben Sie eine Bezeichnung (mind. 2 Zeichen) an.');
+      if (title.length < 2) {
+        return showInlineError(errEl, 'Bitte geben Sie eine Bezeichnung (mind. 2 Zeichen) an.');
+      }
       if (!DateUtils.isValidISO(date)) return showInlineError(errEl, 'Bitte wählen Sie ein gültiges Datum.');
       if (
         Number.isNaN(plannedMinutes) ||
@@ -415,7 +447,63 @@ export const Modals = {
       }
     });
 
-    // 3. Monatskapazität & Inaktivitäts-Schwellwert speichern (FA-02 & FA-07)
+    // 3. Gebuchte Lernzeit bearbeiten (FA-04) inkl. Zukunftsdaten-Sperre
+    document.getElementById('log-edit-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const userId = modalContext.getUserId();
+      if (!userId) return;
+
+      const errEl = document.getElementById('edit-log-error');
+      errEl.classList.add('hidden');
+
+      const id = document.getElementById('edit-log-id').value;
+      const moduleId = document.getElementById('edit-log-module').value;
+      const date = document.getElementById('edit-log-date').value;
+      const minutesInput = document.getElementById('edit-log-minutes');
+      const rawMin = minutesInput.value.trim();
+      const parsedMin = rawMin === '' ? Number.NaN : Number(rawMin.replace(',', '.'));
+      const minutes = Number.isFinite(parsedMin) ? Math.trunc(parsedMin) : Number.NaN;
+      const note = document.getElementById('edit-log-note').value.trim();
+      const today = DateUtils.getTodayISO();
+
+      if (!DateUtils.isValidISO(date)) {
+        return showInlineError(errEl, 'Bitte geben Sie ein gültiges Datum an.');
+      }
+      if (date > today) {
+        return showInlineError(errEl, 'Lernzeiten können nicht für zukünftige Tage gebucht werden.');
+      }
+      if (Number.isNaN(minutes) || minutes < LIMITS.MIN_LOG_MINUTES || minutes > LIMITS.MAX_LOG_MINUTES) {
+        return showInlineError(
+          errEl,
+          `Die Dauer muss zwischen ${LIMITS.MIN_LOG_MINUTES} und ${LIMITS.MAX_LOG_MINUTES} Minuten liegen.`
+        );
+      }
+      minutesInput.value = String(minutes);
+
+      const epoch = modalContext.getSessionEpoch();
+      const submitBtn = e.target.querySelector('button[type="submit"]');
+      try {
+        if (submitBtn) submitBtn.disabled = true;
+        const updated = await DataService.updateStudyLog(userId, id, {
+          moduleId,
+          date,
+          minutes,
+          note,
+        });
+        if (!modalContext.isSessionActive(epoch, userId)) return;
+        modalContext.setUserData(updated);
+        hideModal('log-edit-modal');
+        modalContext.onDataMutated();
+        showToast('Lernzeit-Buchung aktualisiert.', 'success');
+      } catch (err) {
+        if (!modalContext.isSessionActive(epoch, userId)) return;
+        showInlineError(errEl, err.message || 'Lernzeit-Buchung konnte nicht aktualisiert werden.');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    // 4. Monatskapazität & Inaktivitäts-Schwellwert speichern (FA-02 & FA-07)
     document.getElementById('settings-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const userId = modalContext.getUserId();
@@ -451,7 +539,7 @@ export const Modals = {
         if (!modalContext.isSessionActive(epoch, userId)) return;
         modalContext.setUserData(updated);
         hideModal('settings-modal');
-        modalContext.onDataMutated();
+        modalContext.onDataMutated({ resetReadAlerts: true });
         showToast('Einstellungen gespeichert.', 'success');
       } catch (err) {
         if (!modalContext.isSessionActive(epoch, userId)) return;
