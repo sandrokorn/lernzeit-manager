@@ -16,6 +16,8 @@
   <!-- Eigenes CSS3-Designsystem "Ozean" Light & Dark Mode -->
   <link rel="stylesheet" href="./assets/styles.css">
 
+  <!-- Chart.js 4.4.1 (FA-06, inkl. Offline-Fallback in chartManager.js) & DOMPurify 3.1.6 (QA-04) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
 
   <!-- Modulare ES6-Anwendungslogik -->
@@ -274,11 +276,12 @@
             <div id="notif-popover" class="popover hidden" role="region" aria-label="Erinnerungen und Hinweise">
               <div class="section-header" style="padding-bottom:0.75rem;border-bottom:1px solid var(--border-hairline);">
                 <strong class="text-heading" style="font-size:0.875rem;">Erinnerungen &amp; Hinweise</strong>
+                <button type="button" id="notif-mark-read" class="link-btn">Als gelesen markieren</button>
               </div>
-              <div id="notif-list" class="item-stack" style="padding:0.75rem 0;max-height:18rem;overflow-y:auto;">
-                <p class="section-subtitle" style="text-align:center;padding:0.75rem 0;">
-                  Die automatische Inaktivitätserkennung (FA-07) wird in PR #5 aktiviert.
-                </p>
+              <div id="notif-list" class="item-stack" style="padding:0.75rem 0;max-height:18rem;overflow-y:auto;"></div>
+              <div class="section-header" style="padding-top:0.75rem;border-top:1px solid var(--border-hairline);font-size:0.75rem;">
+                <span id="notif-threshold-label" class="text-muted">Schwellwert: 3 Tage</span>
+                <button type="button" id="notif-open-settings" class="link-btn">Anpassen</button>
               </div>
             </div>
           </div>
@@ -437,7 +440,7 @@
     </div>
   </div>
 
-  <!-- Modal: Lernzeit-Buchung bearbeiten (FA-04) -->
+  <!-- Modal 3: Lernzeit-Buchung bearbeiten (FA-04) -->
   <div id="log-edit-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="log-edit-modal-title" data-modal-backdrop="log-edit-modal">
     <div class="modal-box is-md">
       <div class="modal-header">
@@ -475,8 +478,7 @@
     </div>
   </div>
 
-
-  <!-- Modal 3: Einstellungen (FA-02 & FA-07) -->
+  <!-- Modal 4: Einstellungen (FA-02 & FA-07) -->
   <div id="settings-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" data-modal-backdrop="settings-modal">
     <div class="modal-box is-md">
       <div class="modal-header">
@@ -514,7 +516,7 @@
     </div>
   </div>
 
-  <!-- Modal 4: Bestätigungsdialog (Promise-basiert, Ersatz für window.confirm) -->
+  <!-- Modal 5: Bestätigungsdialog (Promise-basiert, Ersatz für window.confirm) -->
   <div id="confirm-modal" class="modal-overlay is-top hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
     <div class="modal-box is-sm">
       <div style="display:flex;align-items:flex-start;gap:0.875rem;">

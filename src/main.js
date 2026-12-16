@@ -1,18 +1,21 @@
 /**
  * Zentraler Einstiegspunkt (Bootstrap) des Lernzeit-Managers (IU · ISEF01).
- * Verdrahtet Session-Verwaltung, Supabase-DataService, persistente Stoppuhr,
- * Modale, App-Shell sowie alle Fachansichten für Planung, Zeiterfassung
- * und Lernzielverwaltung (Iteration 3).
+ * Verdrahtet Authentifizierung, Supabase-DataService, persistente Stoppuhr,
+ * Inaktivitätserkennung (FA-07), Chart.js-Observer (FA-06), Modale sowie
+ * alle fünf Fachansichten der produktiven Webanwendung (Release v1.0.0).
  */
 import { DEMO_EMAILS, VIEW_META } from './config.js';
 import { AuthService } from './services/authService.js';
 import { DataService } from './services/dataService.js';
+import { InactivityEngine } from './services/inactivityEngine.js';
 import { StopwatchEngine } from './services/stopwatchEngine.js';
+import { ChartManager } from './utils/chartManager.js';
 import { DateUtils } from './utils/dateUtils.js';
 import { SecurityUtils, showToast } from './utils/security.js';
 import { ThemeManager } from './utils/themeManager.js';
 import { Modals } from './components/modals.js';
 import { AuthView } from './views/authView.js';
+import { renderDashboardView } from './views/dashboardView.js';
 import { renderSixMonthPlanningView } from './views/planning6mView.js';
 import { renderMonthlyPlanningView } from './views/monthlyView.js';
 import { renderStopwatchView, syncStopwatchDisplay } from './views/stopwatchView.js';
@@ -23,7 +26,9 @@ const appState = {
   session: null,
   userData: null,
   sessionEpoch: 0,
-  currentView: 'planning6m',
+  currentView: 'dashboard',
+  /** Signatur der als gelesen markierten FA-07-Warnungen für Banner & Glocken-Badge. */
+  readAlertSignature: null,
   monthlyState: {
     selectedMonth: DateUtils.getCurrentMonthKey(),
     layout: 'weeks',
@@ -63,7 +68,7 @@ function isSessionActive(epoch, userId) {
 }
 
 /* =================================================================== */
-/* 1. SHELL-HILFSFUNKTIONEN (SIDEBAR, PROFILKOPF, MINI-TIMER & BADGES) */
+/* 1. SHELL-HILFSFUNKTIONEN (SIDEBAR, PROFIL, ALERTS & MINI-TIMER)     */
 /* =================================================================== */
 
 /** Schließt die ausklappbare Navigation auf schmalen Bildschirmen. */
@@ -73,11 +78,12 @@ function closeMobileSidebar() {
 }
 
 /**
- * Leert mandantenspezifische Zustände, Filter, Badges und DOM-Inhalte beim
- * Abmelden oder Kontowechsel, damit keine Altdaten stehen bleiben (PR-#2-Fix T02).
+ * Leert mandantenspezifische Zustände, Filter, Alerts, Badges und DOM-Inhalte
+ * beim Abmelden oder Kontowechsel, damit keine Altdaten stehen bleiben (PR-#2-Fix T02).
  */
 function resetTenantState() {
   appState.userData = null;
+  appState.readAlertSignature = null;
   appState.monthlyState.moduleFilter = 'all';
   appState.monthlyState.statusFilter = 'all';
   appState.stopwatchTab = 'live';
@@ -92,6 +98,15 @@ function resetTenantState() {
     navBadge.textContent = '0';
     navBadge.classList.add('hidden');
   }
+
+  const notifBadge = document.getElementById('notif-badge');
+  if (notifBadge) {
+    notifBadge.textContent = '0';
+    notifBadge.classList.add('hidden');
+  }
+
+  const notifList = document.getElementById('notif-list');
+  if (notifList) notifList.replaceChildren();
 
   document.getElementById('topbar-mini-timer')?.classList.add('hidden');
   document.getElementById('nav-timer-dot')?.classList.add('hidden');
@@ -113,7 +128,7 @@ function renderLoadingState() {
           <span class="badge badge-primary">Supabase Cloud</span>
           <h3 class="section-title" style="margin-top:0.5rem;">Mandantendaten werden geladen …</h3>
           <p class="section-subtitle" style="margin-top:0.25rem;">
-            Module, Planungsmatrix, Stoppuhr und Zeiteinträge werden sicher abgerufen.
+            Dashboard, Module, Stoppuhr und Hinweise werden sicher abgerufen.
           </p>
         </div>
       </div>
@@ -191,28 +206,104 @@ function updateProfileHeader() {
   }
 }
 
-/** Aktualisiert den Zähler überfälliger Lernblöcke in der linken Navigation. */
-function updateOverdueBadge() {
-  const navBadge = document.getElementById('nav-overdue-badge');
-  if (!navBadge) return;
+/**
+ * Aktualisiert Glocken-Badge, Sidebar-Zähler überfälliger Blöcke sowie die
+ * XSS-freie Hinweisliste im Benachrichtigungs-Popover (FA-07).
+ */
+function refreshAlertsUI() {
+  if (!appState.userData) return;
 
-  if (!appState.userData) {
-    navBadge.textContent = '0';
-    navBadge.classList.add('hidden');
+  const evalRes = InactivityEngine.evaluate(appState.userData);
+  const isUnread = evalRes.hasAlerts && appState.readAlertSignature !== evalRes.signature;
+
+  const badge = document.getElementById('notif-badge');
+  const navBadge = document.getElementById('nav-overdue-badge');
+  const threshLabel = document.getElementById('notif-threshold-label');
+  const list = document.getElementById('notif-list');
+
+  if (badge) {
+    if (isUnread) {
+      badge.textContent = String(evalRes.alerts.length);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
+  if (navBadge) {
+    if (evalRes.overdueItems.length > 0) {
+      navBadge.textContent = String(evalRes.overdueItems.length);
+      navBadge.classList.remove('hidden');
+    } else {
+      navBadge.classList.add('hidden');
+    }
+  }
+
+  if (threshLabel) {
+    threshLabel.textContent =
+      `Schwellwert: ${evalRes.threshold} ${evalRes.threshold === 1 ? 'Tag' : 'Tage'}`;
+  }
+
+  if (!list) return;
+  list.replaceChildren();
+
+  if (!evalRes.hasAlerts) {
+    const emptyBox = document.createElement('div');
+    emptyBox.style.textAlign = 'center';
+    emptyBox.style.padding = '1.25rem 0';
+    emptyBox.className = 'text-muted';
+
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-circle-check text-primary';
+    icon.style.fontSize = '1.5rem';
+    icon.setAttribute('aria-hidden', 'true');
+
+    const titleP = document.createElement('p');
+    titleP.style.fontWeight = '600';
+    titleP.style.fontSize = '0.75rem';
+    titleP.style.marginTop = '0.4rem';
+    titleP.style.color = 'var(--text-ink)';
+    titleP.textContent = 'Alles im grünen Bereich!';
+
+    const subP = document.createElement('p');
+    subP.className = 'section-subtitle';
+    subP.textContent = 'Keine überfälligen Lernblöcke und regelmäßige Aktivität.';
+
+    emptyBox.append(icon, titleP, subP);
+    list.appendChild(emptyBox);
     return;
   }
 
-  const today = DateUtils.getTodayISO();
-  const overdueCount = (appState.userData.planItems || []).filter(
-    (item) => item.status !== 'done' && DateUtils.isValidISO(item.date) && item.date < today
-  ).length;
+  evalRes.alerts.forEach((alert) => {
+    const card = document.createElement('div');
+    card.className = 'list-item list-item-overdue';
+    card.style.display = 'block';
+    card.style.padding = '0.75rem';
 
-  if (overdueCount > 0) {
-    navBadge.textContent = String(overdueCount);
-    navBadge.classList.remove('hidden');
-  } else {
-    navBadge.classList.add('hidden');
-  }
+    const head = document.createElement('p');
+    head.className = 'text-accent';
+    head.style.fontSize = '0.75rem';
+    head.style.fontWeight = '700';
+    head.style.display = 'flex';
+    head.style.alignItems = 'center';
+    head.style.gap = '0.4rem';
+
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-triangle-exclamation';
+    icon.setAttribute('aria-hidden', 'true');
+
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = alert.title;
+    head.append(icon, titleSpan);
+
+    const detailP = document.createElement('p');
+    detailP.style.fontSize = '0.75rem';
+    detailP.style.marginTop = '0.25rem';
+    detailP.textContent = alert.detail;
+
+    card.append(head, detailP);
+    list.appendChild(card);
+  });
 }
 
 /**
@@ -250,104 +341,12 @@ function updateStopwatchUI(swState, elapsedMs) {
 }
 
 /* =================================================================== */
-/* 2. ANSICHTSSTEUERUNG & ÜBERGANGSANSICHT FÜR PR #5 (DASHBOARD)       */
+/* 2. ANSICHTSSTEUERUNG & DATEN-SYNCHRONISATION                        */
 /* =================================================================== */
 
 /**
- * Rendert die Übergangsansicht für das Dashboard bis zur Integration von
- * Chart.js und der Inaktivitätserkennung in PR #5.
- */
-function renderDashboardPlaceholder() {
-  const container = document.getElementById('main-content');
-  if (!container || !appState.userData) return;
-
-  const email = appState.session?.user?.email || '';
-  const name = appState.userData.fullName || email;
-  const { settings, modules, planItems, studyLogs } = appState.userData;
-  const totalLoggedMinutes = studyLogs.reduce((sum, l) => sum + Number(l.minutes || 0), 0);
-  const isDemo = DEMO_EMAILS.includes(email.toLowerCase());
-
-  SecurityUtils.setSafeHtml(
-    container,
-    `
-    <div class="grid-kpi">
-      <div class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Authentifizierter Mandant</span>
-          <div class="kpi-icon"><i class="fa-solid fa-user-shield" aria-hidden="true"></i></div>
-        </div>
-        <p class="kpi-value truncate" style="font-size:1.15rem;">${SecurityUtils.escapeHtml(name)}</p>
-        <p class="kpi-sub truncate">${SecurityUtils.escapeHtml(email)}</p>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Studienmodule (RLS)</span>
-          <div class="kpi-icon"><i class="fa-solid fa-book-open" aria-hidden="true"></i></div>
-        </div>
-        <p class="kpi-value tabular-nums">${modules.length}</p>
-        <p class="kpi-sub">Monatsbudget: <strong>${settings.monthlyCapacityHours} Std.</strong></p>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Geplante Lernblöcke</span>
-          <div class="kpi-icon is-accent"><i class="fa-solid fa-calendar-check" aria-hidden="true"></i></div>
-        </div>
-        <p class="kpi-value tabular-nums">${planItems.length}</p>
-        <p class="kpi-sub">Inaktivitäts-Schwelle: <strong>${settings.inactivityThresholdDays} Tage</strong></p>
-      </div>
-
-      <div class="kpi-card">
-        <div class="kpi-head">
-          <span class="kpi-label">Erfasste Lernzeit</span>
-          <div class="kpi-icon"><i class="fa-solid fa-clock" aria-hidden="true"></i></div>
-        </div>
-        <p class="kpi-value tabular-nums">${DateUtils.formatHours(totalLoggedMinutes)}</p>
-        <p class="kpi-sub">${studyLogs.length} Buchungen in Supabase</p>
-      </div>
-    </div>
-
-    <div class="card card-lg">
-      <div class="section-header">
-        <div>
-          <span class="badge badge-accent">Iteration 3 aktiv · FA-01 bis FA-05 produktiv</span>
-          <h3 class="section-title" style="margin-top:0.5rem;">
-            Dashboard-Diagramme &amp; Inaktivitätswarnungen folgen in PR #5
-          </h3>
-          <p class="section-subtitle" style="margin-top:0.25rem;">
-            Planung, reload-feste Stoppuhr, Nachbuchung, Lern-Log und Lernzielverwaltung arbeiten live gegen Supabase PostgreSQL.
-          </p>
-        </div>
-        <div class="filter-group">
-          <button type="button" id="skeleton-to-stopwatch-btn" class="btn btn-primary btn-sm">
-            Zur Stoppuhr
-          </button>
-          <button type="button" id="skeleton-to-goals-btn" class="btn btn-secondary btn-sm">
-            Zu den Lernzielen
-          </button>
-          ${
-            isDemo
-              ? `<button type="button" id="skeleton-reset-btn" class="btn btn-secondary btn-sm">
-                   <i class="fa-solid fa-rotate-left text-accent" aria-hidden="true"></i>
-                   <span>Demo-Reset</span>
-                 </button>`
-              : ''
-          }
-        </div>
-      </div>
-    </div>
-  `
-  );
-
-  document.getElementById('skeleton-to-stopwatch-btn')?.addEventListener('click', () => navigateTo('stopwatch'));
-  document.getElementById('skeleton-to-goals-btn')?.addEventListener('click', () => navigateTo('goals'));
-  document.getElementById('skeleton-reset-btn')?.addEventListener('click', handleDemoReset);
-}
-
-/**
- * Zentrale Aktualisierung nach jeder Datenbankänderung: prüft auch, ob die
- * laufende Stoppuhr noch auf ein existierendes Modul zeigt.
+ * Zentrale Aktualisierung nach jeder Datenbankänderung: prüft einen ggf.
+ * betroffenen Timer, zieht Profil/Alerts nach und rendert die aktuelle Ansicht neu.
  */
 function handleDataUpdated() {
   if (appState.userData) {
@@ -360,19 +359,22 @@ function handleDataUpdated() {
     }
   }
   updateProfileHeader();
-  updateOverdueBadge();
+  refreshAlertsUI();
   renderCurrentView();
   updateStopwatchUI(StopwatchEngine.state, StopwatchEngine.getElapsedMs());
 }
 
-
-/** Rendert die aktuell ausgewählte Hauptansicht in #main-content. */
+/** Zerstört alte Diagramm-Instanzen und rendert die aktive Fachansicht in #main-content. */
 function renderCurrentView() {
   const container = document.getElementById('main-content');
   if (!container || !appState.userData) return;
 
+  ChartManager.destroyAll();
+
   const actions = {
     isSessionActive: (epoch, userId) => isSessionActive(epoch, userId),
+    navigateTo: (view) => navigateTo(view),
+    refreshAlertsUI: () => refreshAlertsUI(),
     rerender: () => renderCurrentView(),
     onDataChanged: () => handleDataUpdated(),
     onStartTimerForPlan: (item) => {
@@ -383,7 +385,9 @@ function renderCurrentView() {
     },
   };
 
-  if (appState.currentView === 'planning6m') {
+  if (appState.currentView === 'dashboard') {
+    renderDashboardView(container, appState, actions);
+  } else if (appState.currentView === 'planning6m') {
     renderSixMonthPlanningView(container, appState, actions);
   } else if (appState.currentView === 'monthly') {
     renderMonthlyPlanningView(container, appState, actions);
@@ -391,8 +395,6 @@ function renderCurrentView() {
     renderStopwatchView(container, appState, actions);
   } else if (appState.currentView === 'goals') {
     renderGoalsView(container, appState, actions);
-  } else {
-    renderDashboardPlaceholder();
   }
 }
 
@@ -412,13 +414,14 @@ function navigateTo(view) {
     btn.classList.toggle('is-active', btn.dataset.view === view);
   });
 
+  refreshAlertsUI();
   renderCurrentView();
   updateStopwatchUI(StopwatchEngine.state, StopwatchEngine.getElapsedMs());
 }
 
 /**
  * Setzt die Daten des angemeldeten Demo-Accounts über die geschützte Datenbank-RPC
- * tagesaktuell zurück und lädt anschließend Daten sowie Timer-Zustand neu.
+ * tagesaktuell zurück und lädt anschließend Daten, Timer und Warnhinweise neu.
  */
 async function handleDemoReset() {
   const userId = appState.session?.user?.id;
@@ -443,6 +446,7 @@ async function handleDemoReset() {
     if (!isSessionActive(epoch, userId)) return;
 
     appState.userData = freshData;
+    appState.readAlertSignature = null;
     handleDataUpdated();
     showToast(res?.message || 'Demo-Daten wurden wiederhergestellt.', 'success');
   } catch (err) {
@@ -455,9 +459,10 @@ async function handleDemoReset() {
 /* 3. SESSION-WECHSEL & SHELL-EVENTS                                   */
 /* =================================================================== */
 
-/** Blendet die geschützte App-Shell aus, invalidiert laufende Requests und löst den Timer-Takt. */
+/** Blendet die geschützte App-Shell aus, invalidiert laufende Requests und räumt Charts/Timer auf. */
 function showAuthScreen() {
   bumpSessionEpoch();
+  ChartManager.destroyAll();
   StopwatchEngine.detach();
   appState.session = null;
   resetTenantState();
@@ -467,7 +472,7 @@ function showAuthScreen() {
 
 /**
  * Lädt nach erfolgreichem Login den Mandanten-Datenbestand und einen ggf.
- * laufenden serverseitigen Timer aus Supabase und öffnet die Anwendung.
+ * aktiven serverseitigen Timer aus Supabase und öffnet das Dashboard.
  * Verspätete Antworten vorheriger Konten werden über sessionEpoch verworfen (PR2-T02).
  * @param {object|null} session - Aktive Supabase-Session.
  */
@@ -480,6 +485,7 @@ async function enterApp(session) {
   const userId = session.user.id;
   const epoch = bumpSessionEpoch();
 
+  ChartManager.destroyAll();
   StopwatchEngine.detach();
   appState.session = session;
   resetTenantState();
@@ -514,13 +520,12 @@ async function enterApp(session) {
 
   if (!isSessionActive(epoch, userId)) return;
   updateProfileHeader();
-  updateOverdueBadge();
-  navigateTo(appState.currentView || 'planning6m');
+  navigateTo('dashboard');
 }
 
 /**
  * Bindet alle statischen Klick-Events der App-Shell (Navigation, Theme-Switch,
- * Schnellzugriffe, Mini-Timer, Popover, Profilmenü und Abmeldung).
+ * Schnellzugriffe, Mini-Timer, Glocken-Popover, Profilmenü und Abmeldung).
  */
 function bindShellEvents() {
   document.querySelectorAll('.theme-toggle-btn').forEach((btn) => {
@@ -602,6 +607,24 @@ function bindShellEvents() {
     }
   });
 
+  // FA-07-Hinweise im Popover als gelesen markieren oder Schwellwert anpassen
+  document.getElementById('notif-mark-read')?.addEventListener('click', () => {
+    if (!appState.userData) return;
+    const evalRes = InactivityEngine.evaluate(appState.userData);
+    appState.readAlertSignature = evalRes.signature;
+    notifPop?.classList.add('hidden');
+    bellBtn?.setAttribute('aria-expanded', 'false');
+    refreshAlertsUI();
+    if (appState.currentView === 'dashboard') renderCurrentView();
+    showToast('Hinweise für diese Sitzung als gelesen markiert.', 'info');
+  });
+
+  document.getElementById('notif-open-settings')?.addEventListener('click', () => {
+    notifPop?.classList.add('hidden');
+    bellBtn?.setAttribute('aria-expanded', 'false');
+    Modals.openSettingsModal();
+  });
+
   document.getElementById('profile-reset-demo-btn')?.addEventListener('click', () => {
     profDrop?.classList.add('hidden');
     handleDemoReset();
@@ -610,6 +633,7 @@ function bindShellEvents() {
   document.getElementById('profile-logout-btn')?.addEventListener('click', async () => {
     profDrop?.classList.add('hidden');
     bumpSessionEpoch();
+    ChartManager.destroyAll();
     StopwatchEngine.detach();
     try {
       await AuthService.signOut();
@@ -626,11 +650,18 @@ function bindShellEvents() {
 /* =================================================================== */
 
 /**
- * Initialisiert Theme, Modale, Stoppuhr-Observer, Shell sowie AuthView und
- * prüft beim Laden auf eine bestehende Supabase-Session.
+ * Initialisiert Theme-Observer, Modale, Stoppuhr-Observer, Shell sowie
+ * AuthView und prüft beim Laden auf eine bestehende Supabase-Session.
  */
 async function bootstrap() {
   ThemeManager.init();
+
+  // Dashboard-Charts beim Umschalten zwischen Light und Dark Mode neu zeichnen
+  ThemeManager.subscribe(() => {
+    if (appState.session && appState.currentView === 'dashboard') {
+      renderCurrentView();
+    }
+  });
 
   Modals.init({
     getUserId: () => appState.session?.user?.id || null,
@@ -645,7 +676,8 @@ async function bootstrap() {
         appState.monthlyState.selectedMonth = dateISO.slice(0, 7);
       }
     },
-    onDataMutated: () => {
+    onDataMutated: (opts = {}) => {
+      if (opts.resetReadAlerts) appState.readAlertSignature = null;
       handleDataUpdated();
     },
   });
