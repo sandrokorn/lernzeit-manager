@@ -110,7 +110,7 @@ export function renderStopwatchView(container, appState, actions) {
   const { modules, planItems, studyLogs } = appState.userData;
   const sw = StopwatchEngine.state;
   const selectedModId = modules.some((m) => m.id === sw.moduleId) ? sw.moduleId : (modules[0]?.id || '');
-  const modPlanItems = planItems.filter((p) => p.moduleId === selectedModId && p.status !== 'done');
+  const modPlanItems = planItems.filter((p) => p.moduleId === selectedModId && (p.status !== 'done' || p.id === sw.planItemId));
   const today = DateUtils.getTodayISO();
 
   const filteredLogs = studyLogs
@@ -194,9 +194,10 @@ export function renderStopwatchView(container, appState, actions) {
             ${modPlanItems
               .map(
                 (p) =>
-                  `<option value="${SecurityUtils.sanitizeId(p.id)}" ${p.id === sw.planItemId ? 'selected' : ''}>${SecurityUtils.escapeHtml(p.title)} (${DateUtils.formatDE(p.date)})</option>`
+                  `<option value="${SecurityUtils.sanitizeId(p.id)}" ${p.id === sw.planItemId ? 'selected' : ''}>${SecurityUtils.escapeHtml(p.title)} (${DateUtils.formatDE(p.date)})${p.status === 'done' ? ' · erledigt' : ''}</option>`
               )
               .join('')}
+
           </select>
         </div>
         <div>

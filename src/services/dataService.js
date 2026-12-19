@@ -74,8 +74,9 @@ function buildUserData({ profile, modules, monthlyTargets, studyBlocks, studySes
     color: SecurityUtils.sanitizeColor(row.color),
     status: MODULE_STATUSES.includes(row.status) ? row.status : 'open',
     completedAt: DateUtils.isValidISO(row.completed_at) ? row.completed_at : null,
-    createdAt: String(row.created_at || '').slice(0, 10) || DateUtils.getTodayISO(),
+    createdAt: DateUtils.toLocalDateISO(row.created_at) || DateUtils.getTodayISO(),
   }));
+
 
   // 6-Monats-Grobplanung als Lookup-Objekt: coarsePlan[moduleId][monthKey] = hours
   const coarsePlan = {};
@@ -123,7 +124,7 @@ function buildUserData({ profile, modules, monthlyTargets, studyBlocks, studySes
 
   return {
     fullName: profile?.full_name || '',
-    createdAt: String(profile?.created_at || '').slice(0, 10) || DateUtils.getTodayISO(),
+    createdAt: DateUtils.toLocalDateISO(profile?.created_at) || DateUtils.getTodayISO(),
     settings,
     modules: mappedModules,
     coarsePlan,
@@ -500,7 +501,9 @@ export const DataService = {
         .from('study_blocks')
         .update({ status: 'done', completed_at: DateUtils.getTodayISO() })
         .eq('id', payload.planItemId)
-        .eq('user_id', userId);
+        .eq('user_id', userId)
+        .neq('status', 'done');
+
 
       if (blockError) {
         console.warn('Zwischenziel konnte beim Buchen nicht automatisch abgehakt werden:', blockError);
