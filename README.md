@@ -12,4 +12,4 @@ Webbasierte Anwendung zur strukturierten 6-Monats- und 1-Monats-Lernplanung, sek
 - [x] Iteration 1: Fundament, Cloud-Setup (Supabase/Vercel) & Authentifizierung
 - [x] Iteration 2: Planungs- & Zielmodule (FA-01 bis FA-03)
 - [x] Iteration 3: Stoppuhr, Dashboard & Inaktivitätswarnung (FA-04 bis FA-07)
-- [ ] Iteration 4: Systemtest, Seeding & Abnahme (MS 4)
+- [x] Iteration 4: Systemtest, Seeding & Abnahme (MS 4)

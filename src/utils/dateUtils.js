@@ -46,6 +46,33 @@ export const DateUtils = {
   },
 
   /**
+   * Wandelt einen Zeitstempel (z. B. TIMESTAMPTZ aus Supabase) in das lokale
+   * Kalenderdatum 'JJJJ-MM-TT' um; reine Kalenderdaten bleiben unverändert.
+   * @param {unknown} value
+   * @returns {string|null}
+   */
+  toLocalDateISO(value) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      if (this.isValidISO(trimmed)) return trimmed;
+      const parsed = new Date(trimmed);
+      if (Number.isNaN(parsed.getTime())) return null;
+      const y = parsed.getFullYear();
+      const m = String(parsed.getMonth() + 1).padStart(2, '0');
+      const day = String(parsed.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+      const y = value.getFullYear();
+      const m = String(value.getMonth() + 1).padStart(2, '0');
+      const day = String(value.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+    return null;
+  },
+
+  /**
    * Prüft, ob ein String ein gültiger Monatsschlüssel ('JJJJ-MM') ist.
    * @param {unknown} monthKey
    * @returns {boolean}
