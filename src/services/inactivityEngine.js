@@ -45,13 +45,14 @@ export const InactivityEngine = {
       daysSinceLastActivity = Math.max(0, DateUtils.diffDays(lastLogDate, today));
     } else if ((data?.modules || []).length > 0) {
       // Kein sofortiger Fehlalarm für neue Konten: erst warnen, wenn der Schwellwert seit Anlage erreicht ist
-      const oldestStart =
-        (data.modules || [])
-          .map((mod) => mod.createdAt)
-          .filter((d) => DateUtils.isValidISO(d))
-          .sort()[0] ||
-        data.createdAt ||
-        today;
+    const oldestStart =
+            (data.modules || [])
+              .map((mod) => DateUtils.toLocalDateISO(mod.createdAt))
+              .filter(Boolean)
+              .sort()[0] ||
+            DateUtils.toLocalDateISO(data.createdAt) ||
+            today;
+
       daysSinceLastActivity = Math.max(0, DateUtils.diffDays(oldestStart, today));
     }
 

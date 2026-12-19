@@ -31,57 +31,71 @@ CREATE TABLE IF NOT EXISTS public.modules (
     color TEXT NOT NULL DEFAULT '#0369A1' CHECK (color ~ '^#[0-9A-Fa-f]{6}$'),
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'done')),
     completed_at DATE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_modules_id_user UNIQUE (id, user_id)
 );
 
 -- 3. MONTHLY_TARGETS (6-Monats-Grobplanungsmatrix – FA-02)
 CREATE TABLE IF NOT EXISTS public.monthly_targets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    module_id UUID NOT NULL REFERENCES public.modules(id) ON DELETE CASCADE,
+    module_id UUID NOT NULL,
     target_month TEXT NOT NULL CHECK (target_month ~ '^\d{4}-(0[1-9]|1[0-2])$'),
     planned_hours INTEGER NOT NULL DEFAULT 0 CHECK (planned_hours BETWEEN 0 AND 250),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT uq_monthly_targets_user_mod_month UNIQUE (user_id, module_id, target_month)
+    CONSTRAINT uq_monthly_targets_user_mod_month UNIQUE (user_id, module_id, target_month),
+    CONSTRAINT fk_monthly_targets_module_user
+        FOREIGN KEY (module_id, user_id) REFERENCES public.modules(id, user_id) ON DELETE CASCADE
 );
 
 -- 4. STUDY_BLOCKS (1-Monats-Detailplanung & Zwischenziele – FA-03 & FA-05)
 CREATE TABLE IF NOT EXISTS public.study_blocks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    module_id UUID NOT NULL REFERENCES public.modules(id) ON DELETE CASCADE,
+    module_id UUID NOT NULL,
     title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 160),
     scheduled_date DATE NOT NULL,
     planned_minutes INTEGER NOT NULL CHECK (planned_minutes BETWEEN 5 AND 720),
     is_milestone BOOLEAN NOT NULL DEFAULT false,
     status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
     completed_at DATE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_study_blocks_id_user UNIQUE (id, user_id),
+    CONSTRAINT fk_study_blocks_module_user
+        FOREIGN KEY (module_id, user_id) REFERENCES public.modules(id, user_id) ON DELETE CASCADE
 );
 
 -- 5. STUDY_SESSIONS (Gebuchte Lernzeiten aus Stoppuhr oder Nachbuchung – FA-04)
 CREATE TABLE IF NOT EXISTS public.study_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    module_id UUID NOT NULL REFERENCES public.modules(id) ON DELETE CASCADE,
-    block_id UUID REFERENCES public.study_blocks(id) ON DELETE SET NULL,
+    module_id UUID NOT NULL,
+    block_id UUID,
     session_date DATE NOT NULL DEFAULT CURRENT_DATE,
     duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 1 AND 1440),
     note TEXT NOT NULL DEFAULT '' CHECK (char_length(note) <= 200),
     source TEXT NOT NULL DEFAULT 'stopwatch' CHECK (source IN ('stopwatch', 'manual')),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT fk_study_sessions_module_user
+        FOREIGN KEY (module_id, user_id) REFERENCES public.modules(id, user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_study_sessions_block_user
+        FOREIGN KEY (block_id, user_id) REFERENCES public.study_blocks(id, user_id) ON DELETE SET NULL (block_id)
 );
 
 -- 6. ACTIVE_TIMERS (Serverseitige Stoppuhr-Persistenz über Reload & Re-Login – QA-03)
 CREATE TABLE IF NOT EXISTS public.active_timers (
     user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-    module_id UUID REFERENCES public.modules(id) ON DELETE CASCADE,
-    block_id UUID REFERENCES public.study_blocks(id) ON DELETE SET NULL,
+    module_id UUID,
+    block_id UUID,
     is_running BOOLEAN NOT NULL DEFAULT false,
     started_at TIMESTAMPTZ,
     accumulated_ms BIGINT NOT NULL DEFAULT 0 CHECK (accumulated_ms >= 0 AND accumulated_ms <= 86400000),
     note TEXT NOT NULL DEFAULT '' CHECK (char_length(note) <= 200),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT fk_active_timers_module_user
+        FOREIGN KEY (module_id, user_id) REFERENCES public.modules(id, user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_active_timers_block_user
+        FOREIGN KEY (block_id, user_id) REFERENCES public.study_blocks(id, user_id) ON DELETE SET NULL (block_id)
 );
 
 -- =============================================================================
@@ -124,25 +138,67 @@ DROP POLICY IF EXISTS "monthly_targets_all_own" ON public.monthly_targets;
 CREATE POLICY "monthly_targets_all_own" ON public.monthly_targets
     FOR ALL TO authenticated
     USING ((SELECT auth.uid()) = user_id)
-    WITH CHECK ((SELECT auth.uid()) = user_id);
+    WITH CHECK (
+        (SELECT auth.uid()) = user_id
+        AND EXISTS (
+            SELECT 1 FROM public.modules m
+            WHERE m.id = module_id AND m.user_id = (SELECT auth.uid())
+        )
+    );
 
 DROP POLICY IF EXISTS "study_blocks_all_own" ON public.study_blocks;
 CREATE POLICY "study_blocks_all_own" ON public.study_blocks
     FOR ALL TO authenticated
     USING ((SELECT auth.uid()) = user_id)
-    WITH CHECK ((SELECT auth.uid()) = user_id);
+    WITH CHECK (
+        (SELECT auth.uid()) = user_id
+        AND EXISTS (
+            SELECT 1 FROM public.modules m
+            WHERE m.id = module_id AND m.user_id = (SELECT auth.uid())
+        )
+    );
 
 DROP POLICY IF EXISTS "study_sessions_all_own" ON public.study_sessions;
 CREATE POLICY "study_sessions_all_own" ON public.study_sessions
     FOR ALL TO authenticated
     USING ((SELECT auth.uid()) = user_id)
-    WITH CHECK ((SELECT auth.uid()) = user_id);
+    WITH CHECK (
+        (SELECT auth.uid()) = user_id
+        AND EXISTS (
+            SELECT 1 FROM public.modules m
+            WHERE m.id = module_id AND m.user_id = (SELECT auth.uid())
+        )
+        AND (
+            block_id IS NULL
+            OR EXISTS (
+                SELECT 1 FROM public.study_blocks b
+                WHERE b.id = block_id AND b.user_id = (SELECT auth.uid())
+            )
+        )
+    );
 
 DROP POLICY IF EXISTS "active_timers_all_own" ON public.active_timers;
 CREATE POLICY "active_timers_all_own" ON public.active_timers
     FOR ALL TO authenticated
     USING ((SELECT auth.uid()) = user_id)
-    WITH CHECK ((SELECT auth.uid()) = user_id);
+    WITH CHECK (
+        (SELECT auth.uid()) = user_id
+        AND (
+            module_id IS NULL
+            OR EXISTS (
+                SELECT 1 FROM public.modules m
+                WHERE m.id = module_id AND m.user_id = (SELECT auth.uid())
+            )
+        )
+        AND (
+            block_id IS NULL
+            OR EXISTS (
+                SELECT 1 FROM public.study_blocks b
+                WHERE b.id = block_id AND b.user_id = (SELECT auth.uid())
+            )
+        )
+    );
+
 
 -- =============================================================================
 -- TRIGGER: AUTOMATISCHES PROFIL BEI NEUREGISTRIERUNG

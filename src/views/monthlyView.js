@@ -137,7 +137,7 @@ export function renderMonthlyPlanningView(container, appState, actions) {
     `;
   };
 
-  let contentHtml = '';
+  let contentHtml;
   if (filteredItems.length === 0) {
     contentHtml = `
       <div class="card card-dashed">
